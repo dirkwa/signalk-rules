@@ -336,7 +336,7 @@ function ActionInputs({
 /** What a set-value starts with once its path is picked: the first value
  *  the path offers, or nothing to choose from yet. */
 function firstChoice(info: PathInfo | undefined): SetValueActionT['value'] {
-  if (info?.enum !== undefined) return info.enum[0] ?? ''
+  if (info?.choices !== undefined) return info.choices[0]?.value ?? ''
   if (info?.lastValueKind === 'boolean') return true
   if (info?.lastValueKind === 'number') {
     return typeof info.snapshotValue === 'number' ? info.snapshotValue : 0
@@ -359,22 +359,27 @@ function ValueChoice({
   const loaded = useMetaStore((s) => s.loaded)
   const { value } = action
 
-  if (info?.enum !== undefined) {
-    const offered = typeof value === 'string' && info.enum.includes(value)
+  if (info?.choices !== undefined) {
+    const { choices } = info
+    const offered = choices.findIndex((c) => c.value === value)
     return (
       <select
-        className={invalid || !offered ? 'input-invalid' : ''}
-        value={offered ? value : ''}
-        onChange={(e) => onChange({ ...action, value: e.target.value })}
+        aria-label="Value to set"
+        className={invalid || offered < 0 ? 'input-invalid' : ''}
+        value={offered < 0 ? '' : String(offered)}
+        onChange={(e) => {
+          const choice = choices[Number(e.target.value)]
+          if (choice !== undefined) onChange({ ...action, value: choice.value })
+        }}
       >
-        {!offered && (
+        {offered < 0 && (
           <option value="" disabled>
             {value === '' ? 'choose…' : `${String(value)} (not offered)`}
           </option>
         )}
-        {info.enum.map((choice) => (
-          <option key={choice} value={choice}>
-            {choice}
+        {choices.map((choice, i) => (
+          <option key={i} value={String(i)}>
+            {choice.label}
           </option>
         ))}
       </select>
@@ -383,6 +388,7 @@ function ValueChoice({
   if (info?.lastValueKind === 'boolean') {
     return (
       <select
+        aria-label="Value to set"
         className={invalid ? 'input-invalid' : ''}
         value={value === true ? 'true' : value === false ? 'false' : ''}
         onChange={(e) =>

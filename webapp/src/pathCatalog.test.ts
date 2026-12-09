@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
+  choicesOf,
   freeEntryPath,
   hasChildren,
   matchesKind,
@@ -254,5 +255,32 @@ describe('numericPathChosen', () => {
       ...cond,
       path: depth
     })
+  })
+})
+
+describe('choicesOf', () => {
+  it('offers each name as itself', () => {
+    expect(choicesOf(['siren_classic', 'tone_chirp'])).toEqual([
+      { value: 'siren_classic', label: 'siren_classic' },
+      { value: 'tone_chirp', label: 'tone_chirp' }
+    ])
+  })
+
+  it('sets the id of an id/name entry and shows its name', () => {
+    expect(
+      choicesOf([
+        { id: 'siren_emergency', name: 'Emergency' },
+        { id: 3, name: 'Three' }
+      ])
+    ).toEqual([
+      { value: 'siren_emergency', label: 'Emergency' },
+      { value: 3, label: 'Three' }
+    ])
+  })
+
+  it('offers nothing for an empty or unusable list', () => {
+    expect(choicesOf(undefined)).toBeUndefined()
+    expect(choicesOf([])).toBeUndefined()
+    expect(choicesOf(['', { name: 'no id' }, null, 7])).toBeUndefined()
   })
 })

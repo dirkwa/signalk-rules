@@ -5,9 +5,14 @@ import {
   fetchSelfSnapshot,
   putDisplayName
 } from '../api'
-import { snapshotPaths, type ValueKind } from '../pathCatalog'
+import {
+  choicesOf,
+  snapshotPaths,
+  type Choice,
+  type ValueKind
+} from '../pathCatalog'
 
-export type { ValueKind }
+export type { Choice, ValueKind }
 
 export interface PathInfo {
   path: string
@@ -15,8 +20,9 @@ export interface PathInfo {
   units?: string
   description?: string
   supportsPut?: boolean
-  /** The values the path takes, from its metadata (`meta.enum`). */
-  enum?: string[]
+  /** The values the path takes, from its metadata (`meta.enum`), with
+   *  the label to show for each. */
+  choices?: Choice[]
   lastValueKind: ValueKind
   /** Value captured from the one-shot snapshot at load time. */
   snapshotValue?: unknown
@@ -29,14 +35,6 @@ interface MetaState {
   load(): Promise<void>
   rename(path: string, displayName: string): Promise<void>
   label(path: string): string
-}
-
-/** A `meta.enum` as names. Signal K also allows `{ id, name }` entries,
- *  whose value on the path is the id; those are not offered. */
-function namedValues(list: unknown): string[] | undefined {
-  if (!Array.isArray(list) || list.length === 0) return undefined
-  if (!list.every((v): v is string => typeof v === 'string')) return undefined
-  return list
 }
 
 export const useMetaStore = create<MetaState>()((set, get) => ({
@@ -69,7 +67,7 @@ export const useMetaStore = create<MetaState>()((set, get) => ({
           description:
             typeof m?.description === 'string' ? m.description : undefined,
           supportsPut: m?.supportsPut === true ? true : undefined,
-          enum: namedValues(m?.enum),
+          choices: choicesOf(m?.enum),
           lastValueKind: k?.kind ?? 'unknown',
           snapshotValue: k?.value
         }

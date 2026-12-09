@@ -135,6 +135,10 @@ interface Waiting {
   path: string
   value: SetValueActionT['value']
   untilMono: number
+  /** The value showed, its PUT failed or the wait ran out. The actions
+   *  go once the conditions are known to hold: unknown input acts on
+   *  nothing, as everywhere else. */
+  ready: boolean
 }
 
 export class Engine {
@@ -364,10 +368,15 @@ export class Engine {
   }
 
   tick(): void {
-    const now = this.clock.monoMs()
+    // Conditions first, so a rule that ended on this tick drops what it
+    // still held back instead of letting it go.
+    for (const t of this.tracked.values()) this.evaluateRule(t)
+    const mono = this.clock.monoMs()
     for (const t of this.tracked.values()) {
       const waiting = t.waiting
-      if (waiting === null || now < waiting.untilMono) continue
+      if (waiting === null || waiting.ready || mono < waiting.untilMono) {
+        continue
+      }
       // The value may never show (a device that does not report it); the
       // actions after it go out anyway.
       t.runtime.recordAction({
@@ -378,10 +387,8 @@ export class Engine {
         result: 'ok',
         detail: 'value not seen; went on'
       })
-      this.release(t)
+      this.markReady(t)
     }
-    for (const t of this.tracked.values()) this.evaluateRule(t)
-    const mono = this.clock.monoMs()
     if (
       this.sun.position !== null &&
       mono - this.lastPositionSaveMono > POSITION_SAVE_INTERVAL_MS
@@ -464,16 +471,16 @@ export class Engine {
   private onInput(path: string, value: unknown): void {
     this.inputs.set(path, { value, receivedAt: this.clock.wallMs() })
     if (path === POSITION_PATH) this.sun.setPosition(value)
-    for (const t of this.tracked.values()) {
-      if (t.waiting?.path === path && t.waiting.value === value) {
-        this.release(t)
-      }
-    }
-    const ruleIds = this.pathToRuleIds.get(path)
-    if (ruleIds === undefined) return
-    for (const id of ruleIds) {
+    // Conditions first: a rule that reads the path it sets may end with
+    // this very value, and its falling edge must drop the held actions.
+    for (const id of this.pathToRuleIds.get(path) ?? []) {
       const t = this.tracked.get(id)
       if (t !== undefined) this.evaluateRule(t)
+    }
+    for (const t of this.tracked.values()) {
+      if (t.waiting?.path === path && t.waiting.value === value) {
+        this.markReady(t)
+      }
     }
   }
 
@@ -521,6 +528,8 @@ export class Engine {
     // once the PUT is confirmed. A latch is written when it moves, so a
     // crash cannot bring back one that no longer holds.
     if (committed || latchMoved) this.persistRuntimeState()
+    // Held actions that were only waiting for known input.
+    if (t.waiting?.ready === true) this.tryRelease(t)
   }
 
   private executeEffect(t: TrackedRule, effect: RuleEffect): void {
@@ -563,13 +572,29 @@ export class Engine {
     }
   }
 
-  /** Lets the actions a set-value held back go out. */
-  private release(t: TrackedRule): void {
+  /** The set-value is done waiting for its value; its held actions go
+   *  out as soon as the conditions are known to hold. */
+  private markReady(t: TrackedRule): void {
+    if (t.waiting === null) return
+    t.waiting.ready = true
+    // Fresh truths, not the last tick's: an input may have gone stale or
+    // a time window closed since. evaluateRule ends in tryRelease.
+    if (this.tracked.get(t.rule.id) === t) this.evaluateRule(t)
+    else this.tryRelease(t)
+  }
+
+  /** Lets the held actions go out, unless the rule's conditions are not
+   *  known to hold right now. */
+  private tryRelease(t: TrackedRule): void {
     const waiting = t.waiting
-    if (waiting === null) return
+    if (waiting === null || !waiting.ready) return
+    const replaced = this.tracked.get(t.rule.id) !== t
+    if (!replaced && combine(t.rule.combinator, t.lastTruths) !== 'true') {
+      return
+    }
     t.waiting = null
     // A rule replaced by a reload has a new tracked entry of its own.
-    if (this.tracked.get(t.rule.id) !== t) {
+    if (replaced) {
       t.unconfirmedPuts--
       return
     }
@@ -621,7 +646,8 @@ export class Engine {
         next,
         path: action.path,
         value: action.value,
-        untilMono: this.clock.monoMs() + DEFAULTS.setValueWaitSeconds * 1000
+        untilMono: this.clock.monoMs() + DEFAULTS.setValueWaitSeconds * 1000,
+        ready: false
       }
       t.waiting = waiting
       t.unconfirmedPuts++
@@ -655,13 +681,13 @@ export class Engine {
         this.inputs.get(action.path)?.value === action.value
       ) {
         // The value showed before this PUT went out, and may not show again.
-        this.release(t)
+        this.markReady(t)
       }
       if (waiting !== null && t.waiting === waiting && !ok) {
         // A failed set still lets the rest go: a siren in the wrong sound
         // beats none. A stopped engine sends nothing more.
         if (detail === 'stopped') this.dropWaiting(t)
-        else if (detail !== 'superseded') this.release(t)
+        else if (detail !== 'superseded') this.markReady(t)
       }
       if (detail !== 'superseded') this.persistRuntimeState()
     })

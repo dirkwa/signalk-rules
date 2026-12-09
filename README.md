@@ -66,13 +66,15 @@ condition into the same. Rules can additionally raise
 A rule can set a value too: *set value* PUTs one value when the
 conditions become true, and nothing when they end. The editor offers
 only what the path takes: the values its metadata lists
-(`meta.enum`, as signalk-zigbee lists a siren's sounds), on or off for
-a `true`/`false` value, a number for a numeric one. A path that lists
-none cannot be set this way. Actions run in their order, and the ones
-after a *set value* wait until the value shows on the path, so a siren
-started next plays the sound just set. They go anyway when the PUT
-fails or the value has not shown after 10 s, and are dropped when the
-conditions end first. Move an action up with **↑**.
+(`meta.enum`, as signalk-zigbee lists a siren's sounds; an
+`{ id, name }` entry shows its name), on or off for a `true`/`false`
+value, a number for a numeric one. A path that lists none cannot be
+set this way. Actions run in their order, and the ones after a *set
+value* wait until the value shows on the path, so a siren started next
+plays the sound just set. They go anyway when the PUT fails or the
+value has not shown after 10 s, but only while the conditions are known
+to hold; they are dropped when the conditions end first. Move an action
+up with **↑**.
 
 A rule can also react to a notification another plugin raises: *WHEN
 [Anchor alarm] [is raised at alarm or worse] THEN [Deck lights]

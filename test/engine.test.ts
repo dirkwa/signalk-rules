@@ -1374,4 +1374,118 @@ describe('Engine — set value', () => {
     await vi.advanceTimersByTimeAsync(5_100)
     expect(h.puts.filter((p) => p.path === SIREN)).toEqual([])
   })
+
+  it('drops the held actions when the value it sets ends the rule', async () => {
+    // The rule reads the path it sets: the echo itself ends it.
+    const LEVEL = 'tanks.freshWater.0.pumpMode'
+    h = harness(
+      { [LEVEL]: 5, [SIREN]: false },
+      {
+        reply: (p) =>
+          p === LEVEL
+            ? Promise.resolve({ state: 'COMPLETED', statusCode: 200 })
+            : undefined
+      }
+    )
+    h.engine.start(
+      doc(
+        sirenRule({
+          conditions: [
+            { type: 'numeric', path: LEVEL, operator: 'gt', threshold: 4 }
+          ],
+          actions: [
+            { type: 'setValue', path: LEVEL, value: 0 },
+            { type: 'setSwitch', path: SIREN, keepOn: true }
+          ]
+        })
+      )
+    )
+    await flush()
+    expect(h.puts).toEqual([{ path: LEVEL, value: 0 }])
+    h.push(LEVEL, 0)
+    await vi.advanceTimersByTimeAsync(2_100)
+    expect(h.puts.filter((p) => p.path === SIREN)).toEqual([])
+  })
+
+  it('keeps the held actions while a condition is unknown', async () => {
+    h = harness({ [SOUND]: 'tone_chirp', [SIREN]: false }, { reply: slowSound })
+    h.engine.start(
+      doc(
+        sirenRule({
+          conditions: [
+            {
+              type: 'numeric',
+              path: SOLAR,
+              operator: 'gt',
+              threshold: 4,
+              staleSeconds: 5
+            }
+          ]
+        })
+      )
+    )
+    h.push(SOLAR, 5)
+    await flush()
+    // The solar reading goes stale, then the wait runs out.
+    h.clock.advance(11_000)
+    h.engine.tick()
+    await flush()
+    expect(h.puts.filter((p) => p.path === SIREN)).toEqual([])
+    // Known again and still true: now the siren goes.
+    h.push(SOLAR, 6)
+    await flush()
+    expect(h.puts.filter((p) => p.path === SIREN)).toEqual([
+      { path: SIREN, value: 1 }
+    ])
+  })
+
+  describe('with a condition that went stale since the last tick', () => {
+    const staleRule = (): RuleT =>
+      sirenRule({
+        conditions: [
+          {
+            type: 'numeric',
+            path: SOLAR,
+            operator: 'gt',
+            threshold: 4,
+            staleSeconds: 5
+          }
+        ]
+      })
+
+    it('holds when the value shows', async () => {
+      h = harness(
+        { [SOUND]: 'tone_chirp', [SIREN]: false },
+        { reply: slowSound }
+      )
+      h.engine.start(doc(staleRule()))
+      h.push(SOLAR, 5)
+      await flush()
+      h.clock.advance(6_000)
+      h.push(SOUND, 'siren_emergency')
+      await flush()
+      expect(h.puts.filter((p) => p.path === SIREN)).toEqual([])
+    })
+
+    it('holds when the PUT fails', async () => {
+      h = harness(
+        { [SOUND]: 'tone_chirp', [SIREN]: false },
+        {
+          reply: (p) =>
+            p === SOUND
+              ? Promise.resolve({
+                  state: 'COMPLETED',
+                  statusCode: 400,
+                  message: 'nope'
+                })
+              : undefined
+        }
+      )
+      h.engine.start(doc(staleRule()))
+      h.push(SOLAR, 5)
+      h.clock.advance(6_000)
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(h.puts.filter((p) => p.path === SIREN)).toEqual([])
+    })
+  })
 })

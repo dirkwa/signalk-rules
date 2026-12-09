@@ -101,10 +101,13 @@ a sentence-style web UI. Two halves in one npm package:
     holds back the actions after it (`TrackedRule.waiting`) until its
     value shows on the path, its PUT fails, or
     `DEFAULTS.setValueWaitSeconds` pass: a siren started next must play
-    the sound just set. The hold counts as an unconfirmed PUT, so the
-    decision is not saved while it lasts; a new edge drops it, and
-    reassert waits for it. The webapp offers only values the path takes
-    (`meta.enum`, on/off, a number), never free text.
+    the sound just set. Even then they go only while the rule's
+    conditions are known to hold, and conditions are evaluated before a
+    release, so a value that ends the rule drops them. The hold counts
+    as an unconfirmed PUT, so the decision is not saved while it lasts;
+    a new edge drops it, and reassert waits for it. The webapp offers
+    only values the path takes (`meta.enum`, names or `{id, name}`,
+    on/off, a number), never free text.
 
 ## REST API (`src/api.ts`)
 
