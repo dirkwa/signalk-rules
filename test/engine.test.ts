@@ -1488,4 +1488,38 @@ describe('Engine — set value', () => {
       expect(h.puts.filter((p) => p.path === SIREN)).toEqual([])
     })
   })
+
+  it('does not take the input that starts a wait as its answer', async () => {
+    // Sound PUTs stay unanswered, so the path stays busy.
+    h = harness(
+      { [SOUND]: 'tone_chirp', [SIREN]: false },
+      {
+        reply: (p) =>
+          p === SOUND ? new Promise<unknown>(() => undefined) : undefined
+      }
+    )
+    const chirp = waterHeaterRule({
+      name: 'Chirp on solar',
+      actions: [{ type: 'setValue', path: SOUND, value: 'tone_pulse' }]
+    })
+    const emergency = sirenRule({
+      id: 'bbbbbbbb-1111-2222-3333-444444444444',
+      conditions: [{ type: 'string', path: SOUND, equals: 'siren_emergency' }]
+    })
+    h.engine.start(doc(chirp, emergency))
+    h.push(SOLAR, 5)
+    await flush()
+    // Someone picks the emergency sound while the other PUT is still out:
+    // the rule rises and sets the same value, which is not answered yet.
+    h.push(SOUND, 'siren_emergency')
+    await flush()
+    expect(h.puts.filter((p) => p.path === SIREN)).toEqual([])
+    // It does wait, and the wait ends.
+    h.clock.advance(10_000)
+    h.engine.tick()
+    await flush()
+    expect(h.puts.filter((p) => p.path === SIREN)).toEqual([
+      { path: SIREN, value: 1 }
+    ])
+  })
 })

@@ -471,16 +471,22 @@ export class Engine {
   private onInput(path: string, value: unknown): void {
     this.inputs.set(path, { value, receivedAt: this.clock.wallMs() })
     if (path === POSITION_PATH) this.sun.setPosition(value)
+    // Only a wait that was there before this value confirms with it: one
+    // this very input starts (its rule reads the path) is not answered yet.
+    const confirmed: Array<[TrackedRule, Waiting]> = []
+    for (const t of this.tracked.values()) {
+      if (t.waiting?.path === path && t.waiting.value === value) {
+        confirmed.push([t, t.waiting])
+      }
+    }
     // Conditions first: a rule that reads the path it sets may end with
     // this very value, and its falling edge must drop the held actions.
     for (const id of this.pathToRuleIds.get(path) ?? []) {
       const t = this.tracked.get(id)
       if (t !== undefined) this.evaluateRule(t)
     }
-    for (const t of this.tracked.values()) {
-      if (t.waiting?.path === path && t.waiting.value === value) {
-        this.markReady(t)
-      }
+    for (const [t, waiting] of confirmed) {
+      if (t.waiting === waiting) this.markReady(t)
     }
   }
 
