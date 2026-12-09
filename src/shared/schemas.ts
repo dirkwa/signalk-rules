@@ -157,10 +157,25 @@ export const NotificationAction = Type.Object({
   clearOnFalse: Type.Optional(Type.Boolean())
 })
 
+/** Rising edge only: PUT a value the path takes, such as the sound a
+ *  siren plays. The actions after it wait until the value shows on the
+ *  path, so a siren started next plays the new sound. */
+export const SetValueAction = Type.Object({
+  type: Type.Literal('setValue'),
+  path: SkPath,
+  value: Type.Union([
+    // An empty name is a value not chosen yet; validate.ts says so.
+    Type.String({ maxLength: 200 }),
+    Type.Number(),
+    Type.Boolean()
+  ])
+})
+
 export const Action = Type.Union([
   SetSwitchAction,
   PulseAction,
-  NotificationAction
+  NotificationAction,
+  SetValueAction
 ])
 
 // ---------- Rule ----------
@@ -202,6 +217,7 @@ export type ConditionT = Static<typeof Condition>
 export type SetSwitchActionT = Static<typeof SetSwitchAction>
 export type PulseActionT = Static<typeof PulseAction>
 export type NotificationActionT = Static<typeof NotificationAction>
+export type SetValueActionT = Static<typeof SetValueAction>
 export type ActionT = Static<typeof Action>
 export type RuleOptionsT = Static<typeof RuleOptions>
 export type RuleT = Static<typeof Rule>
@@ -216,6 +232,8 @@ export const DEFAULTS = {
   setSwitchOff: 0,
   pulseValue: 1,
   pulseRevert: 0,
+  /** How long the actions after a set-value wait for its value. */
+  setValueWaitSeconds: 10,
   holdTrueSeconds: 0,
   holdFalseSeconds: 0,
   cooldownSeconds: 300

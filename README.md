@@ -1,8 +1,8 @@
 # signalk-rules
 
 Simple switching automation for [Signal K](https://signalk.org/):
-**WHEN** conditions on Signal K paths **THEN** switch, pulse or
-notify — composed in a friendly webapp, no Node-RED required.
+**WHEN** conditions on Signal K paths **THEN** switch, pulse, set a
+value or notify — composed in a friendly webapp, no Node-RED required.
 
 Classic use cases, each a one-minute setup:
 
@@ -17,6 +17,9 @@ Classic use cases, each a one-minute setup:
 - **Deck lights on anchor alarm** — on while the anchor alarm
   (`notifications.navigation.anchor`) is raised, and ten minutes
   after it clears.
+- **One siren, two sounds** — on an anchor alarm, set a Zigbee siren's
+  sound to `siren_emergency` and start it; on motion at night, set it
+  to `tone_chirp` and start it.
 
 ## How it behaves
 
@@ -59,6 +62,17 @@ Zigbee motion sensor) under *switch or sensor is…*, read as *is true*
 or *is false*. Picking one under *value compares…* turns that
 condition into the same. Rules can additionally raise
 `notifications.*` with a chosen state and message.
+
+A rule can set a value too: *set value* PUTs one value when the
+conditions become true, and nothing when they end. The editor offers
+only what the path takes: the values its metadata lists
+(`meta.enum`, as signalk-zigbee lists a siren's sounds), on or off for
+a `true`/`false` value, a number for a numeric one. A path that lists
+none cannot be set this way. Actions run in their order, and the ones
+after a *set value* wait until the value shows on the path, so a siren
+started next plays the sound just set. They go anyway when the PUT
+fails or the value has not shown after 10 s, and are dropped when the
+conditions end first. Move an action up with **↑**.
 
 A rule can also react to a notification another plugin raises: *WHEN
 [Anchor alarm] [is raised at alarm or worse] THEN [Deck lights]

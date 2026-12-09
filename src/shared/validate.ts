@@ -104,6 +104,11 @@ export function validateRulesDoc(input: unknown): ValidationResult {
         'cooldown only affects pulse actions — it has no effect here'
       )
     }
+    rule.actions.forEach((action, ai) => {
+      if (action.type === 'setValue' && action.value === '') {
+        issue(errors, `/actions/${ai}/value`, 'choose a value to set')
+      }
+    })
   })
 
   checkNotificationLoops(doc.rules, warnings)

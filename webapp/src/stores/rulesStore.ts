@@ -52,7 +52,11 @@ export function pathsOf(doc: RulesDocT | null): string[] {
       if ('path' in cond) paths.add(cond.path)
     }
     for (const action of rule.actions) {
-      if (action.type === 'setSwitch' || action.type === 'pulse') {
+      if (
+        action.type === 'setSwitch' ||
+        action.type === 'pulse' ||
+        action.type === 'setValue'
+      ) {
         paths.add(action.path)
       }
     }
