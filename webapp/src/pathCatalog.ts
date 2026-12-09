@@ -184,3 +184,27 @@ export function hasChildren(
   const branch = `${path}.`
   return Object.keys(known).some((other) => other.startsWith(branch))
 }
+
+export interface Choice {
+  value: string | number
+  label: string
+}
+
+/** A `meta.enum` as choices: a name stands for itself, an `{ id, name }`
+ *  entry sets its id and shows its name. */
+export function choicesOf(list: unknown): Choice[] | undefined {
+  if (!Array.isArray(list)) return undefined
+  const choices: Choice[] = []
+  for (const entry of list) {
+    if (typeof entry === 'string' && entry !== '') {
+      choices.push({ value: entry, label: entry })
+    } else if (entry !== null && typeof entry === 'object') {
+      const { id, name } = entry as { id?: unknown; name?: unknown }
+      const label = typeof name === 'string' ? name : String(id)
+      if (typeof id === 'number' || (typeof id === 'string' && id !== '')) {
+        choices.push({ value: id, label })
+      }
+    }
+  }
+  return choices.length > 0 ? choices : undefined
+}

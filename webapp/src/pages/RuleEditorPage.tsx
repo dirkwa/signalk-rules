@@ -232,6 +232,16 @@ export function RuleEditorPage({ ruleId, onBack }: RuleEditorPageProps) {
             onRemove={() =>
               up({ actions: rule.actions.filter((_, j) => j !== i) })
             }
+            onMoveUp={
+              i > 0
+                ? () => {
+                    const actions = [...rule.actions]
+                    const [moved] = actions.splice(i, 1)
+                    if (moved !== undefined) actions.splice(i - 1, 0, moved)
+                    up({ actions })
+                  }
+                : undefined
+            }
           />
         ))}
         {rule.actions.length < 3 && (

@@ -1,6 +1,11 @@
-import type { ActionT, NotificationActionT } from '../../../src/shared/schemas'
+import type {
+  ActionT,
+  NotificationActionT,
+  SetValueActionT
+} from '../../../src/shared/schemas'
 import { PathButton } from './PathPicker'
-import { useMetaStore } from '../stores/metaStore'
+import { NumberWithUnit } from './NumberWithUnit'
+import { useMetaStore, type PathInfo } from '../stores/metaStore'
 
 const STATES: NotificationActionT['state'][] = [
   'normal',
@@ -16,6 +21,8 @@ interface ActionRowProps {
   onChange(next: ActionT): void
   onRemove(): void
   canRemove: boolean
+  /** Swaps the action with the one before it; actions run in order. */
+  onMoveUp?(): void
   errorFields: Set<string>
   /** Paths the rule's conditions read: the values a message may quote. */
   valuePaths: readonly string[]
@@ -27,6 +34,7 @@ export function ActionRow({
   onChange,
   onRemove,
   canRemove,
+  onMoveUp,
   errorFields,
   valuePaths
 }: ActionRowProps) {
@@ -40,6 +48,7 @@ export function ActionRow({
           <option value="setSwitch">switch</option>
           <option value="pulse">pulse</option>
           <option value="notification">notification</option>
+          <option value="setValue">set value</option>
         </select>
         <ActionInputs
           action={action}
@@ -56,6 +65,17 @@ export function ActionRow({
           />
         )}
       </div>
+      {onMoveUp !== undefined && (
+        <button
+          type="button"
+          className="btn-icon"
+          title="Move up: actions run in this order"
+          aria-label="Move action up"
+          onClick={onMoveUp}
+        >
+          ↑
+        </button>
+      )}
       {canRemove && (
         <button
           type="button"
@@ -113,6 +133,13 @@ function defaultAction(type: string): ActionT {
         state: 'alert',
         method: ['visual'],
         message: 'Rule triggered'
+      }
+    case 'setValue':
+      // No value until a path offers one: the rule cannot be saved before.
+      return {
+        type: 'setValue',
+        path: 'electrical.switches.bank.0.1.state',
+        value: ''
       }
     default:
       return { type: 'setSwitch', path: 'electrical.switches.bank.0.1.state' }
@@ -209,6 +236,32 @@ function ActionInputs({
           <span>s, once per rising edge</span>
         </>
       )
+    case 'setValue':
+      return (
+        <>
+          <PathButton
+            kind="output"
+            path={action.path}
+            invalid={errorFields.has('path')}
+            onChange={(path) =>
+              onChange({
+                ...action,
+                path,
+                value: firstChoice(useMetaStore.getState().paths[path])
+              })
+            }
+          />
+          <span>to</span>
+          <ValueChoice
+            action={action}
+            invalid={errorFields.has('value')}
+            onChange={onChange}
+          />
+          <span className="hint">
+            when true; the actions after it wait until the value shows
+          </span>
+        </>
+      )
     case 'notification':
       return (
         <>
@@ -278,4 +331,95 @@ function ActionInputs({
         </>
       )
   }
+}
+
+/** What a set-value starts with once its path is picked: the first value
+ *  the path offers, or nothing to choose from yet. */
+function firstChoice(info: PathInfo | undefined): SetValueActionT['value'] {
+  if (info?.choices !== undefined) return info.choices[0]?.value ?? ''
+  if (info?.lastValueKind === 'boolean') return true
+  if (info?.lastValueKind === 'number') {
+    return typeof info.snapshotValue === 'number' ? info.snapshotValue : 0
+  }
+  return ''
+}
+
+/** Only what the path takes: the names its metadata lists, on/off for a
+ *  true/false value, a number for a numeric one. Never free text. */
+function ValueChoice({
+  action,
+  invalid,
+  onChange
+}: {
+  action: SetValueActionT
+  invalid: boolean
+  onChange(next: ActionT): void
+}) {
+  const info = useMetaStore((s) => s.paths[action.path])
+  const loaded = useMetaStore((s) => s.loaded)
+  const { value } = action
+
+  if (info?.choices !== undefined) {
+    const { choices } = info
+    const offered = choices.findIndex((c) => c.value === value)
+    return (
+      <select
+        aria-label="Value to set"
+        className={invalid || offered < 0 ? 'input-invalid' : ''}
+        value={offered < 0 ? '' : String(offered)}
+        onChange={(e) => {
+          const choice = choices[Number(e.target.value)]
+          if (choice !== undefined) onChange({ ...action, value: choice.value })
+        }}
+      >
+        {offered < 0 && (
+          <option value="" disabled>
+            {value === '' ? 'choose…' : `${String(value)} (not offered)`}
+          </option>
+        )}
+        {choices.map((choice, i) => (
+          <option key={i} value={String(i)}>
+            {choice.label}
+          </option>
+        ))}
+      </select>
+    )
+  }
+  if (info?.lastValueKind === 'boolean') {
+    return (
+      <select
+        aria-label="Value to set"
+        className={invalid ? 'input-invalid' : ''}
+        value={value === true ? 'true' : value === false ? 'false' : ''}
+        onChange={(e) =>
+          onChange({ ...action, value: e.target.value === 'true' })
+        }
+      >
+        {typeof value !== 'boolean' && (
+          <option value="" disabled>
+            choose…
+          </option>
+        )}
+        <option value="true">on (true)</option>
+        <option value="false">off (false)</option>
+      </select>
+    )
+  }
+  if (info?.lastValueKind === 'number') {
+    return (
+      <NumberWithUnit
+        path={action.path}
+        value={typeof value === 'number' ? value : 0}
+        invalid={invalid || typeof value !== 'number'}
+        onChange={(raw) => onChange({ ...action, value: raw })}
+      />
+    )
+  }
+  return (
+    <span className={`hint ${invalid ? 'input-invalid' : ''}`}>
+      {loaded
+        ? 'this path lists no values to choose from'
+        : 'loading the values…'}
+    </span>
+  )
 }
