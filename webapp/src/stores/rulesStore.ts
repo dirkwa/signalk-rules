@@ -17,6 +17,9 @@ interface RulesState {
   loading: boolean
   loadError: string | null
   saving: boolean
+  /** Counts finished saves, so a state poll sent before one can tell
+   *  its flags are older than the save. */
+  savedSeq: number
   saveError: string | null
 
   load(): Promise<void>
@@ -110,6 +113,7 @@ export const useRulesStore = create<RulesState>()((set, get) => {
     loadError: null,
     saving: false,
     saveError: null,
+    savedSeq: 0,
 
     load: async () => {
       set({ loading: true, loadError: null })
@@ -175,12 +179,15 @@ export const useRulesStore = create<RulesState>()((set, get) => {
     toggleEnabled: async (id) => {
       const { saved, dirty } = get()
       if (saved === null || dirty) return
+      // What the user saw and clicked, not what the server holds by
+      // now: a display may have switched it meanwhile.
+      const wanted = saved.rules.find((r) => r.id === id)?.enabled !== true
       set({ saving: true, saveError: null })
       try {
         const { doc, result } = await saveFromLatest((current) => ({
           ...current,
           rules: current.rules.map((r) =>
-            r.id === id ? { ...r, enabled: !r.enabled } : r
+            r.id === id ? { ...r, enabled: wanted } : r
           )
         }))
         if (!result.ok) {
@@ -191,7 +198,8 @@ export const useRulesStore = create<RulesState>()((set, get) => {
           draft: structuredClone(doc),
           dirty: false,
           warnings: result.warnings,
-          saving: false
+          saving: false,
+          savedSeq: get().savedSeq + 1
         })
         useLiveStore.getState().syncSubscriptions(pathsOf(doc))
       } catch (err) {
@@ -207,19 +215,22 @@ export const useRulesStore = create<RulesState>()((set, get) => {
       if (draft === null || errors.length > 0) return
       set({ saving: true, saveError: null })
       try {
-        // The state poll brings the draft's flags in line afterwards;
-        // edits made while saving stay in the draft.
         const { doc, result } = await saveFromLatest((current) =>
           mergeEnabled(draft, enabledById(current))
         )
         if (!result.ok) {
           throw new Error(result.errors?.[0]?.message ?? 'save rejected')
         }
+        // Edits made while saving stay in the draft, still unsaved.
+        const editedMeanwhile = get().draft !== draft
         set({
           saved: structuredClone(doc),
-          dirty: false,
+          ...(editedMeanwhile
+            ? {}
+            : { draft: structuredClone(doc), ...validate(doc), dirty: false }),
           warnings: result.warnings,
-          saving: false
+          saving: false,
+          savedSeq: get().savedSeq + 1
         })
       } catch (err) {
         set({

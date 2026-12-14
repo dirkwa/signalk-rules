@@ -5,9 +5,9 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { Engine } from './engine.js'
 import { RulesStore } from './store.js'
-import { registerApiRoutes } from './api.js'
+import { registerApiRoutes, StaleRulesError } from './api.js'
 import { RuleSwitches } from './rule-switches.js'
-import { StaleRulesError } from './api.js'
+import { isRuleSwitchPath } from './shared/switch-paths.js'
 import {
   followMultihelm,
   rulesDataset,
@@ -173,7 +173,11 @@ const plugin = (app: ServerAPI): Plugin => {
             app.streambundle
               .getSelfBus(path as Path)
               .onValue((normalized) => cb(normalized.value)),
-          getCurrent: (path) => app.getSelfPath(path),
+          getCurrent: (path) => {
+            if (!isRuleSwitchPath(path)) return app.getSelfPath(path)
+            const value = switches?.current(path)
+            return value === undefined ? undefined : { value }
+          },
           put: (path, value, cb) => app.putSelfPath(path, value, cb),
           sendDelta: (delta) => app.handleMessage(PLUGIN_ID, delta as Delta),
           getUnits: (path) => {
@@ -242,10 +246,8 @@ const plugin = (app: ServerAPI): Plugin => {
           app.registerPutHandler(
             'vessels.self',
             path,
-            (_context, _path, value, callback) => {
-              handler(value, callback)
-              return { state: 'PENDING' }
-            },
+            (_context, _path, value, callback) =>
+              handler(value, callback) ?? { state: 'PENDING' },
             PLUGIN_ID
           ),
         getDoc: () => doc,
@@ -272,6 +274,7 @@ const plugin = (app: ServerAPI): Plugin => {
         app as MultihelmHost,
         rulesDataset({
           rulesFile: () => rulesStore.rulesFile(),
+          exclusive,
           rulesReplaced: (next) => {
             revisionCount++
             doc = next

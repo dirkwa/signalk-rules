@@ -62,6 +62,9 @@ const RULES_FILE_NAME = 'rules.json'
 
 export interface RulesDatasetHost {
   rulesFile(): string
+  /** Runs one write of the rules document at a time, with the
+   *  plugin's own writers. */
+  exclusive<T>(fn: () => Promise<T>): Promise<T>
   /** A peer's rules, checked, are in place: run them. */
   rulesReplaced(doc: RulesDocT): void
 }
@@ -97,35 +100,37 @@ export function rulesDataset(host: RulesDatasetHost): DatasetDefinition {
       ]
     },
 
-    apply: async (entry) => {
-      const incoming = entry.files.find((f) => f.name === RULES_FILE_NAME)
-      if (incoming === undefined || entry.files.length !== 1) {
-        throw new Error('the rules entry has exactly one file, rules.json')
-      }
-      const parsed: unknown = JSON.parse(await readFile(incoming.path, 'utf-8'))
-      const result = validateRulesDoc(parsed)
-      if (!result.ok) {
-        const first = result.errors[0]
-        throw new Error(
-          `the peer's rules are invalid here: ${first?.path ?? ''} ${first?.message ?? ''}`
-        )
-      }
-      if (!incoming.unchanged) {
-        // Byte for byte, so the peers see the same file and do not send it back.
-        const file = host.rulesFile()
-        const tmp = `${file}.multihelm`
-        try {
-          await copyFile(incoming.path, tmp)
-          await rename(tmp, file)
-        } finally {
-          await rm(tmp, { force: true })
-        }
-      }
-      host.rulesReplaced(result.doc)
-    },
+    apply: (entry) => host.exclusive(() => applyRules(entry)),
 
     // The rules document is never deleted, only emptied.
     remove: () => Promise.resolve(false)
+  }
+
+  async function applyRules(entry: IncomingEntry): Promise<void> {
+    const incoming = entry.files.find((f) => f.name === RULES_FILE_NAME)
+    if (incoming === undefined || entry.files.length !== 1) {
+      throw new Error('the rules entry has exactly one file, rules.json')
+    }
+    const parsed: unknown = JSON.parse(await readFile(incoming.path, 'utf-8'))
+    const result = validateRulesDoc(parsed)
+    if (!result.ok) {
+      const first = result.errors[0]
+      throw new Error(
+        `the peer's rules are invalid here: ${first?.path ?? ''} ${first?.message ?? ''}`
+      )
+    }
+    if (!incoming.unchanged) {
+      // Byte for byte, so the peers see the same file and do not send it back.
+      const file = host.rulesFile()
+      const tmp = `${file}.multihelm`
+      try {
+        await copyFile(incoming.path, tmp)
+        await rename(tmp, file)
+      } finally {
+        await rm(tmp, { force: true })
+      }
+    }
+    host.rulesReplaced(result.doc)
   }
 }
 

@@ -74,11 +74,21 @@ export function validateRulesDoc(input: unknown): ValidationResult {
       }
     })
     rule.actions.forEach((action, ai) => {
-      if ('path' in action && action.path.startsWith(own)) {
+      if (!('path' in action)) return
+      if (action.path.startsWith(own)) {
         issue(
           errors,
           `/actions/${ai}/path`,
           'a rule cannot switch its own on/off path'
+        )
+      } else if (
+        action.path.startsWith(`${SWITCH_PREFIX}.`) &&
+        action.path.endsWith('.active')
+      ) {
+        issue(
+          errors,
+          `/actions/${ai}/path`,
+          "a rule's active path only reports; switch its on/off path"
         )
       }
     })
@@ -192,7 +202,9 @@ function checkRuleSwitchLoops(
       if (other !== undefined) add(other, rule.id)
     }
     for (const action of rule.actions) {
-      const other = 'path' in action ? ruleOf(action.path) : undefined
+      // Only the on/off path changes another rule; `.active` is refused.
+      if (!('path' in action) || !action.path.endsWith('.enabled')) continue
+      const other = ruleOf(action.path)
       if (other !== undefined) add(rule.id, other)
     }
   }

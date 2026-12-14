@@ -11,10 +11,15 @@ export interface PutReply {
 
 export interface RuleSwitchesDeps {
   sendDelta(delta: object): void
-  /** Registers a self PUT handler; it stays until the plugin stops. */
+  /** Registers a self PUT handler; it stays until the plugin stops.
+   *  The handler answers at once by returning the reply, or later
+   *  through `reply` when it returns undefined. */
   registerPut(
     path: string,
-    handler: (value: unknown, reply: (r: PutReply) => void) => void
+    handler: (
+      value: unknown,
+      reply: (r: PutReply) => void
+    ) => PutReply | undefined
   ): void
   getDoc(): RulesDocT
   /** Runs one write of the rules document at a time, with every
@@ -81,6 +86,17 @@ export class RuleSwitches {
     this.send(meta, values)
   }
 
+  /** The value last sent on one of these paths, for seeding the
+   *  engine: the server's copy may be one a crashed run left behind,
+   *  and the bus does not replay it to a new subscriber. */
+  current(path: string): boolean | null | undefined {
+    for (const [id, p] of this.published) {
+      if (path === enabledPath(id)) return p.enabled
+      if (path === activePath(id)) return p.active
+    }
+    return undefined
+  }
+
   /** Empties every path: an event path keeps its last value, which
    *  would claim a rule state nobody maintains any more. */
   clear(): void {
@@ -114,13 +130,14 @@ export class RuleSwitches {
     this.registered.add(id)
     this.deps.registerPut(enabledPath(id), (value, reply) => {
       const wanted = toBoolean(value)
+      // Returned, not sent through `reply`: an answer sent before the
+      // server has the PENDING one would be overwritten by it.
       if (wanted === null) {
-        reply({
+        return {
           state: 'COMPLETED',
           statusCode: 400,
           message: 'expected true or false'
-        })
-        return
+        }
       }
       this.deps
         .exclusive(() => this.setEnabled(id, wanted))
@@ -131,6 +148,7 @@ export class RuleSwitches {
             message: err instanceof Error ? err.message : String(err)
           })
         })
+      return undefined
     })
   }
 

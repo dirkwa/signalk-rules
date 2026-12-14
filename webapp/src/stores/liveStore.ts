@@ -104,16 +104,21 @@ export const useLiveStore = create<LiveState>()((set) => {
   let pollSeq = 0
   async function poll(): Promise<void> {
     const seq = ++pollSeq
+    const savedSeq = useRulesStore.getState().savedSeq
     try {
       const engine = await getEngineState()
       if (seq !== pollSeq) return
       set({ engine, engineError: false })
       // The state carries each rule's flag: follow a pause or resume
-      // from a display without a reload. A standby server lists none.
-      if (engine.standby === undefined) {
-        useRulesStore
-          .getState()
-          .adoptEnabled(new Map(engine.rules.map((r) => [r.id, r.enabled])))
+      // from a display without a reload. A standby server lists none,
+      // and one read before or during a save would undo it.
+      const rules = useRulesStore.getState()
+      if (
+        engine.standby === undefined &&
+        !rules.saving &&
+        rules.savedSeq === savedSeq
+      ) {
+        rules.adoptEnabled(new Map(engine.rules.map((r) => [r.id, r.enabled])))
       }
     } catch {
       if (seq === pollSeq) set({ engineError: true })

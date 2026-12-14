@@ -132,7 +132,7 @@ export function RuleEditorPage({ ruleId, onBack }: RuleEditorPageProps) {
           placeholder="Description for displays (optional)"
           onChange={(e) => {
             const text = e.target.value
-            up({ description: text.trim() === '' ? undefined : text })
+            up({ description: text === '' ? undefined : text })
           }}
         />
         <span className="hint" title="Bind these paths on a display">

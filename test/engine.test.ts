@@ -194,23 +194,6 @@ describe('Engine — follow rules', () => {
     expect(seen).toEqual(['on', 'off'])
   })
 
-  it("does not trust another rule's state left on the server", async () => {
-    const other = 'automation.rules.bbbbbbbb-1111.active'
-    h = harness({ [HEATER]: 0, [other]: true })
-    h.engine.start(
-      doc(
-        waterHeaterRule({
-          conditions: [{ type: 'switch', path: other, equals: 1 }]
-        })
-      )
-    )
-    await flush()
-    expect(h.puts).toEqual([])
-    h.push(other, true)
-    await flush()
-    expect(h.puts).toEqual([{ path: HEATER, value: 1 }])
-  })
-
   it('suppresses the startup PUT when the switch already agrees', async () => {
     h = harness({ [HEATER]: 1, [SOLAR]: 6 })
     h.engine.start(doc(waterHeaterRule()))

@@ -40,7 +40,7 @@ function harness(initial: RuleT[]) {
   const updates: Update[] = []
   const handlers = new Map<
     string,
-    (value: unknown, reply: (r: PutReply) => void) => void
+    (value: unknown, reply: (r: PutReply) => void) => PutReply | undefined
   >()
   const saves: RulesDocT[] = []
   let queue: Promise<unknown> = Promise.resolve()
@@ -74,7 +74,8 @@ function harness(initial: RuleT[]) {
     new Promise((resolve) => {
       const handler = handlers.get(path)
       if (handler === undefined) throw new Error(`no handler for ${path}`)
-      handler(value, resolve)
+      const now = handler(value, resolve)
+      if (now !== undefined) resolve(now)
     })
   return {
     switches,
@@ -149,6 +150,17 @@ describe('RuleSwitches', () => {
     expect(h.values()[`automation.rules.${ID_B}.active`]).toBeNull()
   })
 
+  it('serves the values it sent, for seeding the engine', () => {
+    const h = harness([rule(ID_A, 'heater', { enabled: false })])
+    expect(h.switches.current(`automation.rules.${ID_A}.enabled`)).toBe(
+      undefined
+    )
+    h.switches.sync()
+    expect(h.switches.current(`automation.rules.${ID_A}.enabled`)).toBe(false)
+    expect(h.switches.current(`automation.rules.${ID_A}.active`)).toBe(false)
+    expect(h.switches.current('automation.rules.other.active')).toBe(undefined)
+  })
+
   it('reads every rule as null while another server runs the rules', () => {
     const h = harness([rule(ID_A, 'heater')])
     h.setDecisions(null)
@@ -185,6 +197,9 @@ describe('RuleSwitches', () => {
       h.put(`automation.rules.${ID_A}.enabled`, 'yes')
     ).resolves.toMatchObject({ statusCode: 400 })
     expect(h.saves).toHaveLength(0)
+    // Answered by returning, before the server records the PUT as pending.
+    const handler = h.handlers.get(`automation.rules.${ID_A}.enabled`)
+    expect(handler?.('yes', () => undefined)).toMatchObject({ statusCode: 400 })
   })
 
   it('keeps two quick PUTs from overwriting each other', async () => {

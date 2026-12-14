@@ -462,9 +462,6 @@ export class Engine {
 
   private seedInput(path: string): void {
     if (this.inputs.has(path)) return
-    // These never go stale, so an old value left on the server by a
-    // crashed run would be trusted; the plugin sends the current one.
-    if (isRuleSwitchPath(path)) return
     const node = this.deps.getCurrent(path)
     const value =
       node !== null && typeof node === 'object' && 'value' in node

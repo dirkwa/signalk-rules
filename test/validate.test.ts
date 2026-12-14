@@ -599,6 +599,22 @@ describe('rule switch paths', () => {
     }
   })
 
+  it("refuses an action on another rule's active path", () => {
+    const r = validateRulesDoc(
+      doc(
+        baseRule({
+          actions: [
+            {
+              type: 'setSwitch',
+              path: 'automation.rules.bbbbbbbb-1111.active'
+            }
+          ]
+        })
+      )
+    )
+    expect(r.ok).toBe(false)
+  })
+
   it('does not warn about a one-way switch', () => {
     const r = validateRulesDoc(
       doc(
