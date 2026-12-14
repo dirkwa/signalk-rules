@@ -7,6 +7,18 @@ import { validateRulesDoc } from './shared/validate.js'
 
 type Handler = (req: Request, res: Response) => void
 
+/** The revision a save was built from is no longer the current one. */
+export class StaleRulesError extends Error {
+  constructor() {
+    super('the rules changed on the server since they were read')
+  }
+}
+
+/** Sent with GET /rules and back with PUT /rules, so a save built
+ *  from an older read (a display switched a rule meanwhile) is refused
+ *  instead of undoing the change. */
+export const REVISION_HEADER = 'X-Rules-Revision'
+
 /** The subset of routing we need, satisfied both by a plain express
  *  router and by the access-scoped registrar newer servers return. */
 interface RouteRegistrar {
@@ -28,7 +40,10 @@ export interface ApiDeps {
   getDoc(): RulesDocT
   /** What `/state` answers while this server runs no rules. */
   standbyState(): EngineState
-  rulesSaved(doc: RulesDocT): void
+  /** Saves a validated document and applies it, after any write
+   *  still running. */
+  saveRules(doc: RulesDocT, expectedRevision?: string): Promise<void>
+  revision(): string
   onError(msg: string): void
 }
 
@@ -75,12 +90,13 @@ export function registerApiRoutes(router: IRouter, deps: ApiDeps): void {
 
   readonly.get('/rules', (_req, res) => {
     withStore(res, () => {
+      res.set(REVISION_HEADER, deps.revision())
       res.json(deps.getDoc())
     })
   })
 
   readwrite.put('/rules', (req, res) => {
-    withStore(res, (store) => {
+    withStore(res, () => {
       const result = validateRulesDoc(req.body)
       if (!result.ok) {
         res.status(400).json({
@@ -90,13 +106,17 @@ export function registerApiRoutes(router: IRouter, deps: ApiDeps): void {
         })
         return
       }
-      store
-        .saveRules(result.doc)
+      deps
+        .saveRules(result.doc, req.get(REVISION_HEADER))
         .then(() => {
-          deps.rulesSaved(result.doc)
+          res.set(REVISION_HEADER, deps.revision())
           res.json({ ok: true, warnings: result.warnings })
         })
         .catch((err: unknown) => {
+          if (err instanceof StaleRulesError) {
+            res.status(409).json({ ok: false, stale: true, error: err.message })
+            return
+          }
           const msg = err instanceof Error ? err.message : String(err)
           deps.onError(`cannot save rules: ${msg}`)
           res.status(500).json({ ok: false, error: msg })

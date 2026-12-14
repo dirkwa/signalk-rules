@@ -11,6 +11,7 @@ import {
   type RulesDocT
 } from './schemas.js'
 import { conditionPaths, placeholderPaths } from './message.js'
+import { SWITCH_PREFIX } from './switch-paths.js'
 
 export interface ValidationIssue {
   /** JSON pointer into the document, e.g. "/rules/0/name". */
@@ -59,6 +60,28 @@ export function validateRulesDoc(input: unknown): ValidationResult {
       issue(errors, '/id', `duplicate rule id (also used by rule ${first})`)
     }
     seenIds.set(rule.id, i)
+
+    // A rule that reads or drives its own switch feeds back into itself
+    // on every decision.
+    const own = `${SWITCH_PREFIX}.${rule.id}.`
+    rule.conditions.forEach((cond, ci) => {
+      if ('path' in cond && cond.path.startsWith(own)) {
+        issue(
+          errors,
+          `/conditions/${ci}/path`,
+          'a rule cannot read its own on/off or active path'
+        )
+      }
+    })
+    rule.actions.forEach((action, ai) => {
+      if ('path' in action && action.path.startsWith(own)) {
+        issue(
+          errors,
+          `/actions/${ai}/path`,
+          'a rule cannot switch its own on/off path'
+        )
+      }
+    })
 
     rule.conditions.forEach((cond, ci) => {
       checkCondition(cond, (suffix, message, isError) =>
@@ -112,6 +135,7 @@ export function validateRulesDoc(input: unknown): ValidationResult {
   })
 
   checkNotificationLoops(doc.rules, warnings)
+  checkRuleSwitchLoops(doc.rules, warnings)
 
   // A switch driven by more than one enabled rule will fight.
   const targets = new Map<string, RuleT[]>()
@@ -138,6 +162,64 @@ export function validateRulesDoc(input: unknown): ValidationResult {
 
   if (errors.length > 0) return { ok: false, errors, warnings }
   return { ok: true, doc, warnings }
+}
+
+/**
+ * A rule that switches another rule on or off, while it reads that
+ * rule's paths (directly or through other rules), feeds back: each
+ * switch changes what it reads, and the two can flip each other without
+ * end. Warns, like a notification loop, since a hold or a condition
+ * that settles can make such a chain stable.
+ */
+function checkRuleSwitchLoops(
+  rules: readonly RuleT[],
+  warnings: ValidationIssue[]
+): void {
+  const ruleOf = (path: string): string | undefined => {
+    if (!path.startsWith(`${SWITCH_PREFIX}.`)) return undefined
+    return path.slice(SWITCH_PREFIX.length + 1).split('.')[0]
+  }
+  // An edge X -> Y: what X does changes what Y sees.
+  const edges = new Map<string, Set<string>>()
+  const add = (from: string, to: string): void => {
+    const set = edges.get(from) ?? new Set<string>()
+    set.add(to)
+    edges.set(from, set)
+  }
+  for (const rule of rules) {
+    for (const cond of rule.conditions) {
+      const other = 'path' in cond ? ruleOf(cond.path) : undefined
+      if (other !== undefined) add(other, rule.id)
+    }
+    for (const action of rule.actions) {
+      const other = 'path' in action ? ruleOf(action.path) : undefined
+      if (other !== undefined) add(rule.id, other)
+    }
+  }
+  const names = new Map(rules.map((r) => [r.id, r.name]))
+  const reported = new Set<string>()
+  for (const rule of rules) {
+    // Depth-first from each rule back to itself; rules are few.
+    const seen = new Set<string>()
+    const stack = [...(edges.get(rule.id) ?? [])]
+    while (stack.length > 0) {
+      const next = stack.pop()
+      if (next === undefined || seen.has(next)) continue
+      if (next === rule.id) {
+        if (!reported.has(rule.id)) {
+          reported.add(rule.id)
+          warnings.push({
+            path: '/rules',
+            ruleId: rule.id,
+            message: `"${names.get(rule.id) ?? rule.id}" switches a rule whose state it also reads, directly or through other rules — they may switch each other in a loop`
+          })
+        }
+        break
+      }
+      seen.add(next)
+      stack.push(...(edges.get(next) ?? []))
+    }
+  }
 }
 
 interface NotificationEdge {

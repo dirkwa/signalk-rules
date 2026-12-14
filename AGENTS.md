@@ -26,6 +26,7 @@ a sentence-style web UI. Two halves in one npm package:
 | `src/actions.ts`                  | PutExecutor (throttle/retry/timeout) + PulseManager (crash-safe pulses) |
 | `src/engine.ts`                   | Orchestration: subscriptions, ticker, effects  |
 | `src/multihelm.ts`                | Which server runs the rules; the rules dataset |
+| `src/rule-switches.ts`            | Each rule as `automation.rules.<id>.enabled` (PUT) / `.active` event paths |
 | `webapp/src/stores/`              | zustand stores: rulesStore (draft/save), liveStore (WS + /state poll), metaStore (displayName) |
 | `webapp/src/pages/RuleEditorPage.tsx` | The sentence editor                        |
 
@@ -109,10 +110,23 @@ a sentence-style web UI. Two halves in one npm package:
     only values the path takes (`meta.enum`, names or `{id, name}`,
     on/off, a number), never free text.
 
+14. **Rules are switches on the bus.** `RuleSwitches` publishes
+    `automation.rules.<id>.enabled|active` (paths in
+    `src/shared/switch-paths.ts`) as event paths: values only on a
+    change (`.active` on the engine's `decisionChanged`, no timer),
+    emptied on stop and on delete, since an event path keeps its last
+    value. A PUT to `.enabled` edits the rules document like
+    `PUT /rules` (validate → save → `rulesSaved`); every write of the
+    document, from either, runs in `exclusive` in `index.ts` and reads
+    the document inside its turn. Conditions on these paths never go
+    stale. Handlers stay registered until the plugin stops, so a
+    deleted rule's PUT answers 404.
+
 ## REST API (`src/api.ts`)
 
 `GET /status` · `GET /rules` · `PUT /rules` (whole-doc replace,
-validate → save → hot `engine.reload`) · `GET /state` (live truth,
+validate → save → hot `engine.reload`; 409 when its
+`X-Rules-Revision` is older than the document) · `GET /state` (live truth,
 absolute timestamps for countdowns) · `POST /rules/:id/test`
 (side-effect-free dry evaluation). Registered via `router.access()`
 when the server supports it (readonly for GETs, readwrite for

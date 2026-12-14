@@ -72,6 +72,7 @@ function fakeServer(opts: { multihelmEnabled: boolean; dataDir?: string }) {
         : Promise.resolve({ state: 'COMPLETED', statusCode: 200 })
     },
     handleMessage: () => undefined,
+    registerPutHandler: () => undefined,
     setPluginStatus: () => undefined,
     setPluginError: (msg: string) => errors.push(msg),
     debug: () => undefined,
@@ -202,5 +203,89 @@ describe('a pulse a server stood down from', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+interface FakeRes {
+  statusCode: number
+  headers: Record<string, string>
+  body: unknown
+  status(code: number): FakeRes
+  set(name: string, value: string): FakeRes
+  json(body: unknown): FakeRes
+}
+
+function fakeRouter() {
+  const routes = new Map<string, (req: unknown, res: FakeRes) => void>()
+  const add =
+    (method: string) =>
+    (p: string, h: (req: unknown, res: FakeRes) => void): void => {
+      routes.set(`${method} ${p}`, h)
+    }
+  const router = { get: add('GET'), put: add('PUT'), post: add('POST') }
+  const call = async (
+    method: string,
+    p: string,
+    body?: unknown,
+    headers: Record<string, string> = {}
+  ): Promise<FakeRes> => {
+    const res: FakeRes = {
+      statusCode: 200,
+      headers: {},
+      body: undefined,
+      status(code) {
+        this.statusCode = code
+        return this
+      },
+      set(name, value) {
+        this.headers[name] = value
+        return this
+      },
+      json(b) {
+        this.body = b
+        return this
+      }
+    }
+    const req = { body, get: (name: string) => headers[name] }
+    const handler = routes.get(`${method} ${p}`)
+    if (!handler) throw new Error(`no route ${method} ${p}`)
+    handler(req, res)
+    // A save runs behind the write queue and the store's file write.
+    for (let i = 0; i < 20 && res.body === undefined; i++) await settle()
+    return res
+  }
+  return { router, call }
+}
+
+describe('saving rules', () => {
+  it('refuses a save built from an older read', async () => {
+    const s = fakeServer({ multihelmEnabled: false })
+    const p = plugin(s.app)
+    const { router, call } = fakeRouter()
+    p.registerWithRouter?.(router as never)
+    p.start({}, () => undefined)
+    await settle()
+
+    const read = await call('GET', '/rules')
+    const rev = read.headers['X-Rules-Revision']
+    expect(rev).toBeTypeOf('string')
+    const doc = read.body as RulesDocT
+
+    const first = await call('PUT', '/rules', doc, {
+      'X-Rules-Revision': rev ?? ''
+    })
+    expect(first.statusCode).toBe(200)
+    expect(first.headers['X-Rules-Revision']).toBeTypeOf('string')
+    expect(first.headers['X-Rules-Revision']).not.toBe(rev)
+
+    const stale = await call('PUT', '/rules', doc, {
+      'X-Rules-Revision': rev ?? ''
+    })
+    expect(stale.statusCode).toBe(409)
+    expect(stale.body).toMatchObject({ ok: false, stale: true })
+
+    const unchecked = await call('PUT', '/rules', doc)
+    expect(unchecked.statusCode).toBe(200)
+    void p.stop()
   })
 })

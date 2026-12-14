@@ -4,8 +4,9 @@ import {
   validateRulesDoc,
   type ValidationIssue
 } from '../../../src/shared/validate'
-import { getRules, putRules } from '../api'
+import { getRules, getRulesForSave, putRules, type SaveResult } from '../api'
 import { useLiveStore } from './liveStore'
+import { enabledById, mergeEnabled } from './mergeEnabled'
 
 interface RulesState {
   saved: RulesDocT | null
@@ -25,6 +26,8 @@ interface RulesState {
   removeRule(id: string): void
   /** Instant pause/resume — only when there are no unsaved edits. */
   toggleEnabled(id: string): Promise<void>
+  /** Follows rules paused or resumed elsewhere, by id. */
+  adoptEnabled(server: ReadonlyMap<string, boolean>): void
   save(): Promise<void>
   discard(): void
 }
@@ -71,6 +74,23 @@ function validate(doc: RulesDocT): {
   const result = validateRulesDoc(doc)
   if (result.ok) return { errors: [], warnings: result.warnings }
   return { errors: result.errors, warnings: result.warnings }
+}
+
+/**
+ * Reads the rules, builds the document from them and saves it with the
+ * revision it was read at. A display that switches a rule in between
+ * makes the server refuse it; then it reads and builds again.
+ */
+async function saveFromLatest(
+  build: (current: RulesDocT) => RulesDocT
+): Promise<{ doc: RulesDocT; result: SaveResult }> {
+  for (let attempt = 0; ; attempt++) {
+    const { doc: current, revision } = await getRulesForSave()
+    const doc = build(current)
+    const result = await putRules(doc, revision)
+    if (result.stale !== true) return { doc, result }
+    if (attempt >= 2) throw new Error(result.error ?? 'the rules keep changing')
+  }
 }
 
 export const useRulesStore = create<RulesState>()((set, get) => {
@@ -143,18 +163,26 @@ export const useRulesStore = create<RulesState>()((set, get) => {
       })
     },
 
+    adoptEnabled: (server) => {
+      const { saved, draft } = get()
+      if (saved === null || draft === null) return
+      const nextSaved = mergeEnabled(saved, server)
+      const nextDraft = mergeEnabled(draft, server)
+      if (nextSaved === saved && nextDraft === draft) return
+      set({ saved: nextSaved, draft: nextDraft, ...validate(nextDraft) })
+    },
+
     toggleEnabled: async (id) => {
       const { saved, dirty } = get()
       if (saved === null || dirty) return
-      const doc: RulesDocT = {
-        ...saved,
-        rules: saved.rules.map((r) =>
-          r.id === id ? { ...r, enabled: !r.enabled } : r
-        )
-      }
       set({ saving: true, saveError: null })
       try {
-        const result = await putRules(doc)
+        const { doc, result } = await saveFromLatest((current) => ({
+          ...current,
+          rules: current.rules.map((r) =>
+            r.id === id ? { ...r, enabled: !r.enabled } : r
+          )
+        }))
         if (!result.ok) {
           throw new Error(result.errors?.[0]?.message ?? 'save rejected')
         }
@@ -165,6 +193,7 @@ export const useRulesStore = create<RulesState>()((set, get) => {
           warnings: result.warnings,
           saving: false
         })
+        useLiveStore.getState().syncSubscriptions(pathsOf(doc))
       } catch (err) {
         set({
           saving: false,
@@ -178,12 +207,16 @@ export const useRulesStore = create<RulesState>()((set, get) => {
       if (draft === null || errors.length > 0) return
       set({ saving: true, saveError: null })
       try {
-        const result = await putRules(draft)
+        // The state poll brings the draft's flags in line afterwards;
+        // edits made while saving stay in the draft.
+        const { doc, result } = await saveFromLatest((current) =>
+          mergeEnabled(draft, enabledById(current))
+        )
         if (!result.ok) {
           throw new Error(result.errors?.[0]?.message ?? 'save rejected')
         }
         set({
-          saved: structuredClone(draft),
+          saved: structuredClone(doc),
           dirty: false,
           warnings: result.warnings,
           saving: false

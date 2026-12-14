@@ -4,6 +4,7 @@ import {
   evalCondition,
   initialCondState,
   coerceSwitchValue,
+  canGoStale,
   type EvalContext,
   type InputReading
 } from '../src/conditions.js'
@@ -340,5 +341,15 @@ describe('notification conditions', () => {
     expect(at('alarm')).toBe('unknown')
     expect(at({ state: 'panic' })).toBe('unknown')
     expect(at({ message: 'no state' })).toBe('unknown')
+  })
+})
+
+describe('rule switch paths', () => {
+  it('never go stale, as they change only with the rule', () => {
+    const path = 'automation.rules.aaaaaaaa-1111.enabled'
+    const cond: ConditionT = { type: 'switch', path, equals: 1 }
+    expect(canGoStale(cond)).toBe(false)
+    const old = ctx({ [path]: { value: true, receivedAt: 0 } })
+    expect(evalCondition(cond, initialCondState(), old)).toBe('true')
   })
 })

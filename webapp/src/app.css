@@ -654,6 +654,19 @@ input[type='checkbox'] {
   font-weight: 600;
 }
 
+.rule-description {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin: 0.5rem 0;
+}
+
+.rule-description input {
+  flex: 1;
+  min-width: 220px;
+}
+
 .sentence,
 .options {
   background: var(--md-sys-color-surface-container);

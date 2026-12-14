@@ -5,6 +5,7 @@ import { useRulesStore } from '../stores/rulesStore'
 import { useRuleEngineState } from '../stores/liveStore'
 import { ConditionRow } from '../components/ConditionRow'
 import { conditionPaths } from '../../../src/shared/message'
+import { enabledPath } from '../../../src/shared/switch-paths'
 import { ActionRow } from '../components/ActionRow'
 import { Switch } from '../components/Switch'
 
@@ -120,6 +121,23 @@ export function RuleEditorPage({ ruleId, onBack }: RuleEditorPageProps) {
         >
           Delete
         </button>
+      </div>
+
+      <div className="rule-description">
+        <label htmlFor={`rule-description-${rule.id}`}>Description</label>
+        <input
+          id={`rule-description-${rule.id}`}
+          value={rule.description ?? ''}
+          maxLength={200}
+          placeholder="Description for displays (optional)"
+          onChange={(e) => {
+            const text = e.target.value
+            up({ description: text.trim() === '' ? undefined : text })
+          }}
+        />
+        <span className="hint" title="Bind these paths on a display">
+          Displays switch this rule at <code>{enabledPath(rule.id)}</code>
+        </span>
       </div>
 
       {ruleIssues.length > 0 && (

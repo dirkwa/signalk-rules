@@ -90,6 +90,31 @@ the clearing notification keeps the text it was raised with. Braces
 around anything else, including a path no condition reads, stay as
 written; the editor warns about the latter.
 
+## Switching rules from a display
+
+Every rule appears in Signal K as two paths, so a display, a
+dashboard or the Data Browser can show and switch it like any other
+switch:
+
+- `automation.rules.<id>.enabled` is `true` while the rule runs and
+  takes a PUT of `true` or `false` (or `1`/`0`), which pauses or
+  resumes the rule exactly as the webapp does. It needs a user or
+  device with *readwrite* permission.
+- `automation.rules.<id>.active` is `true` while the rule is on and
+  `false` while it is off or paused. It is empty while the rule has
+  not decided yet (it holds a decision once made, even when an input
+  goes missing) or while another of the boat's servers runs the rules.
+
+Both carry the rule's name as `meta.displayName` and its description,
+written under the rule's name in the editor, as `meta.description`.
+The editor also shows the rule's path. They are event paths
+(`meta.updateContract: "event"`): they change only when the rule
+does, so they never go stale, and the plugin empties them when it
+stops or a rule is deleted. The paths use the rule's id, so renaming
+a rule keeps every display bound to it. A rule can also read another
+rule's paths under *switch or sensor is…*, and they never count as
+stale there.
+
 ## Several servers on one boat
 
 With [Multihelm](https://github.com/dirkwa/signalk-multihelm) pairing

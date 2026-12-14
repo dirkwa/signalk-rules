@@ -2,6 +2,7 @@ import type { ConditionT, NumericConditionT } from './shared/schemas.js'
 import type { Tri } from './shared/state-types.js'
 import type { SunTracker } from './sun.js'
 import { isRaisedAtLeast } from './shared/notifications.js'
+import { isRuleSwitchPath } from './shared/switch-paths.js'
 
 export interface InputReading {
   value: unknown
@@ -139,7 +140,11 @@ function evalRaw(cond: ConditionT, state: CondState, ctx: EvalContext): Tri {
 /** Whether a condition's input can go stale: notifications are sent
  *  only on change, so their last value holds however old it is. */
 export function canGoStale(cond: ConditionT): boolean {
-  return 'path' in cond && cond.type !== 'notification'
+  return (
+    'path' in cond &&
+    cond.type !== 'notification' &&
+    !isRuleSwitchPath(cond.path)
+  )
 }
 
 /** The reading a condition still trusts, or null. */
@@ -158,6 +163,7 @@ export function freshReading(
 ): InputReading | null {
   const reading = ctx.getInput(cond.path)
   if (reading === undefined) return null
+  if (isRuleSwitchPath(cond.path)) return reading
   const ttl = cond.staleSeconds ?? ctx.defaultStaleSeconds
   if (ttl > 0 && ctx.wallMs - reading.receivedAt > ttl * 1000) return null
   return reading
