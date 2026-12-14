@@ -1180,3 +1180,346 @@ describe('Engine — taking the rules over from another server', () => {
     expect(h.puts.at(-1)).toEqual({ path: STARTER, value: 0 })
   })
 })
+
+describe('Engine — set value', () => {
+  const SOUND = 'zigbee.main.sonoffAlert.alarmSoundType'
+  const SIREN = 'zigbee.main.sonoffAlert.sirenOn'
+
+  function sirenRule(over: Partial<RuleT> = {}): RuleT {
+    return waterHeaterRule({
+      name: 'Anchor alarm siren',
+      actions: [
+        { type: 'setValue', path: SOUND, value: 'siren_emergency' },
+        { type: 'setSwitch', path: SIREN }
+      ],
+      ...over
+    })
+  }
+
+  /** A device that answers the PUT but reports the value later. */
+  const slowSound = (p: string): Promise<unknown> | undefined =>
+    p === SOUND
+      ? Promise.resolve({ state: 'COMPLETED', statusCode: 200 })
+      : undefined
+
+  it('starts the siren only once the sound shows', async () => {
+    h = harness({ [SOUND]: 'tone_chirp', [SIREN]: false }, { reply: slowSound })
+    h.engine.start(doc(sirenRule()))
+    h.push(SOLAR, 5)
+    await flush()
+    expect(h.puts).toEqual([{ path: SOUND, value: 'siren_emergency' }])
+
+    h.push(SOUND, 'siren_emergency')
+    await flush()
+    expect(h.puts).toEqual([
+      { path: SOUND, value: 'siren_emergency' },
+      { path: SIREN, value: 1 }
+    ])
+  })
+
+  it('does not wait when the value is already set', async () => {
+    h = harness({ [SOUND]: 'siren_emergency', [SIREN]: false })
+    h.engine.start(doc(sirenRule()))
+    h.push(SOLAR, 5)
+    await flush()
+    expect(h.puts).toEqual([{ path: SIREN, value: 1 }])
+  })
+
+  it('goes on when the value never shows', async () => {
+    h = harness({ [SOUND]: 'tone_chirp', [SIREN]: false }, { reply: slowSound })
+    h.engine.start(doc(sirenRule()))
+    h.push(SOLAR, 5)
+    await flush()
+    h.clock.advance(9_000)
+    h.engine.tick()
+    await flush()
+    expect(h.puts).toHaveLength(1)
+
+    h.clock.advance(1_000)
+    h.engine.tick()
+    await flush()
+    expect(h.puts.at(-1)).toEqual({ path: SIREN, value: 1 })
+    const kinds = h.engine.getState().rules[0]?.lastActions.map((a) => a.kind)
+    expect(kinds).toContain('waitTimedOut')
+  })
+
+  it('goes on when the PUT fails', async () => {
+    h = harness(
+      { [SOUND]: 'tone_chirp', [SIREN]: false },
+      {
+        reply: (p) =>
+          p === SOUND ? Promise.reject(new Error('no handler')) : undefined
+      }
+    )
+    h.engine.start(doc(sirenRule()))
+    h.push(SOLAR, 5)
+    // The first attempt and its retry, then the rest goes out.
+    await vi.advanceTimersByTimeAsync(5_100)
+    expect(h.puts.at(-1)).toEqual({ path: SIREN, value: 1 })
+    const failed = h.engine
+      .getState()
+      .rules[0]?.lastActions.find((a) => a.result === 'failed')
+    expect(failed).toMatchObject({ kind: 'put', target: SOUND })
+    // The siren went through, but the sound did not: still an error.
+    expect(h.engine.getState().rules[0]?.error).toContain(SOUND)
+  })
+
+  it('drops the held actions when the conditions end first', async () => {
+    h = harness({ [SOUND]: 'tone_chirp', [SIREN]: false }, { reply: slowSound })
+    h.engine.start(doc(sirenRule()))
+    h.push(SOLAR, 5)
+    await flush()
+    h.clock.advance(1_000)
+    h.push(SOLAR, 0)
+    await flush()
+    h.push(SOUND, 'siren_emergency')
+    h.clock.advance(20_000)
+    h.engine.tick()
+    await flush()
+    expect(h.puts).toEqual([{ path: SOUND, value: 'siren_emergency' }])
+  })
+
+  it('does not carry the decision over while actions wait', async () => {
+    h = harness({ [SOUND]: 'tone_chirp', [SIREN]: false }, { reply: slowSound })
+    h.engine.start(doc(sirenRule()))
+    h.push(SOLAR, 5)
+    await flush()
+    // Saving the rules while the siren waits: the rule starts over.
+    h.engine.reload(doc(sirenRule()))
+    h.push(SOUND, 'siren_emergency')
+    await vi.advanceTimersByTimeAsync(2_100)
+    expect(h.puts.filter((p) => p.path === SIREN)).toEqual([
+      { path: SIREN, value: 1 }
+    ])
+  })
+
+  it('only describes the PUT in dry-run', async () => {
+    h = harness({ [SOUND]: 'tone_chirp', [SIREN]: false })
+    h.engine.start(doc(sirenRule({ dryRun: true })))
+    h.push(SOLAR, 5)
+    await flush()
+    expect(h.puts).toEqual([])
+    const kinds = h.engine.getState().rules[0]?.lastActions.map((a) => a.kind)
+    expect(kinds?.filter((k) => k === 'dryRun')).toHaveLength(2)
+  })
+
+  it('sets nothing on the falling edge', async () => {
+    h = harness({ [SOUND]: 'tone_chirp', [SIREN]: false })
+    h.engine.start(
+      doc(
+        sirenRule({
+          actions: [{ type: 'setValue', path: SOUND, value: 'siren_rising' }]
+        })
+      )
+    )
+    h.push(SOLAR, 5)
+    await flush()
+    // Someone picks another sound; the falling edge must leave it.
+    h.push(SOUND, 'tone_chirp')
+    h.clock.advance(5_000)
+    h.push(SOLAR, 0)
+    await vi.advanceTimersByTimeAsync(2_100)
+    expect(h.puts).toEqual([{ path: SOUND, value: 'siren_rising' }])
+  })
+
+  it('goes on once its PUT is answered when the value already showed', async () => {
+    // The device answers after 4 s and reports only changes.
+    h = harness(
+      { [SOUND]: 'tone_chirp', [SIREN]: false },
+      {
+        reply: (p) =>
+          p === SOUND
+            ? new Promise((resolve) =>
+                setTimeout(
+                  () => resolve({ state: 'COMPLETED', statusCode: 200 }),
+                  4_000
+                )
+              )
+            : undefined
+      }
+    )
+    h.engine.start(doc(sirenRule()))
+    h.push(SOLAR, 5)
+    await flush()
+    h.push(SOUND, 'siren_emergency')
+    await flush()
+    // Off and on again while the first PUT is still unanswered: the sound
+    // shows already, and no new report will come.
+    h.clock.advance(1_000)
+    h.push(SOLAR, 0)
+    h.clock.advance(1_000)
+    h.push(SOLAR, 5)
+    // No tick: only the answer to the PUT can let the siren go.
+    for (let i = 0; i < 15; i++) {
+      h.clock.advance(1_000)
+      await vi.advanceTimersByTimeAsync(1_000)
+    }
+    const siren = h.puts.filter((p) => p.path === SIREN).map((p) => p.value)
+    expect(siren).toEqual([1, 0, 1])
+  })
+
+  it('does not run the held actions of a rule saved meanwhile', async () => {
+    h = harness(
+      { [SOUND]: 'tone_chirp', [SIREN]: false },
+      {
+        reply: (p) =>
+          p === SOUND ? Promise.reject(new Error('no handler')) : undefined
+      }
+    )
+    h.engine.start(doc(sirenRule()))
+    h.push(SOLAR, 5)
+    await flush()
+    // Switched to dry-run while the siren waits; the old PUT fails later.
+    h.engine.reload(doc(sirenRule({ dryRun: true })))
+    await vi.advanceTimersByTimeAsync(5_100)
+    expect(h.puts.filter((p) => p.path === SIREN)).toEqual([])
+  })
+
+  it('drops the held actions when the value it sets ends the rule', async () => {
+    // The rule reads the path it sets: the echo itself ends it.
+    const LEVEL = 'tanks.freshWater.0.pumpMode'
+    h = harness(
+      { [LEVEL]: 5, [SIREN]: false },
+      {
+        reply: (p) =>
+          p === LEVEL
+            ? Promise.resolve({ state: 'COMPLETED', statusCode: 200 })
+            : undefined
+      }
+    )
+    h.engine.start(
+      doc(
+        sirenRule({
+          conditions: [
+            { type: 'numeric', path: LEVEL, operator: 'gt', threshold: 4 }
+          ],
+          actions: [
+            { type: 'setValue', path: LEVEL, value: 0 },
+            { type: 'setSwitch', path: SIREN, keepOn: true }
+          ]
+        })
+      )
+    )
+    await flush()
+    expect(h.puts).toEqual([{ path: LEVEL, value: 0 }])
+    h.push(LEVEL, 0)
+    await vi.advanceTimersByTimeAsync(2_100)
+    expect(h.puts.filter((p) => p.path === SIREN)).toEqual([])
+  })
+
+  it('keeps the held actions while a condition is unknown', async () => {
+    h = harness({ [SOUND]: 'tone_chirp', [SIREN]: false }, { reply: slowSound })
+    h.engine.start(
+      doc(
+        sirenRule({
+          conditions: [
+            {
+              type: 'numeric',
+              path: SOLAR,
+              operator: 'gt',
+              threshold: 4,
+              staleSeconds: 5
+            }
+          ]
+        })
+      )
+    )
+    h.push(SOLAR, 5)
+    await flush()
+    // The solar reading goes stale, then the wait runs out.
+    h.clock.advance(11_000)
+    h.engine.tick()
+    await flush()
+    expect(h.puts.filter((p) => p.path === SIREN)).toEqual([])
+    // Known again and still true: now the siren goes.
+    h.push(SOLAR, 6)
+    await flush()
+    expect(h.puts.filter((p) => p.path === SIREN)).toEqual([
+      { path: SIREN, value: 1 }
+    ])
+  })
+
+  describe('with a condition that went stale since the last tick', () => {
+    const staleRule = (): RuleT =>
+      sirenRule({
+        conditions: [
+          {
+            type: 'numeric',
+            path: SOLAR,
+            operator: 'gt',
+            threshold: 4,
+            staleSeconds: 5
+          }
+        ]
+      })
+
+    it('holds when the value shows', async () => {
+      h = harness(
+        { [SOUND]: 'tone_chirp', [SIREN]: false },
+        { reply: slowSound }
+      )
+      h.engine.start(doc(staleRule()))
+      h.push(SOLAR, 5)
+      await flush()
+      h.clock.advance(6_000)
+      h.push(SOUND, 'siren_emergency')
+      await flush()
+      expect(h.puts.filter((p) => p.path === SIREN)).toEqual([])
+    })
+
+    it('holds when the PUT fails', async () => {
+      h = harness(
+        { [SOUND]: 'tone_chirp', [SIREN]: false },
+        {
+          reply: (p) =>
+            p === SOUND
+              ? Promise.resolve({
+                  state: 'COMPLETED',
+                  statusCode: 400,
+                  message: 'nope'
+                })
+              : undefined
+        }
+      )
+      h.engine.start(doc(staleRule()))
+      h.push(SOLAR, 5)
+      h.clock.advance(6_000)
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(h.puts.filter((p) => p.path === SIREN)).toEqual([])
+    })
+  })
+
+  it('does not take the input that starts a wait as its answer', async () => {
+    // Sound PUTs stay unanswered, so the path stays busy.
+    h = harness(
+      { [SOUND]: 'tone_chirp', [SIREN]: false },
+      {
+        reply: (p) =>
+          p === SOUND ? new Promise<unknown>(() => undefined) : undefined
+      }
+    )
+    const chirp = waterHeaterRule({
+      name: 'Chirp on solar',
+      actions: [{ type: 'setValue', path: SOUND, value: 'tone_pulse' }]
+    })
+    const emergency = sirenRule({
+      id: 'bbbbbbbb-1111-2222-3333-444444444444',
+      conditions: [{ type: 'string', path: SOUND, equals: 'siren_emergency' }]
+    })
+    h.engine.start(doc(chirp, emergency))
+    h.push(SOLAR, 5)
+    await flush()
+    // Someone picks the emergency sound while the other PUT is still out:
+    // the rule rises and sets the same value, which is not answered yet.
+    h.push(SOUND, 'siren_emergency')
+    await flush()
+    expect(h.puts.filter((p) => p.path === SIREN)).toEqual([])
+    // It does wait, and the wait ends.
+    h.clock.advance(10_000)
+    h.engine.tick()
+    await flush()
+    expect(h.puts.filter((p) => p.path === SIREN)).toEqual([
+      { path: SIREN, value: 1 }
+    ])
+  })
+})

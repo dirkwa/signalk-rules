@@ -1,4 +1,9 @@
-import type { RuleT, RulesDocT, SetSwitchActionT } from './shared/schemas.js'
+import type {
+  RuleT,
+  RulesDocT,
+  SetSwitchActionT,
+  SetValueActionT
+} from './shared/schemas.js'
 import { DEFAULTS } from './shared/schemas.js'
 import { MISSING_VALUE, renderMessage } from './shared/message.js'
 import { formatValue } from './shared/units.js'
@@ -119,6 +124,21 @@ interface TrackedRule {
   /** Message each notification action was raised with, by action
    *  index, so its clear carries the same text. */
   raisedMessages: Map<number, string>
+  /** Set while the actions after a set-value wait for its value to show
+   *  on its path: the index they go on from, and until when to wait.
+   *  Counted in `unconfirmedPuts`, since those actions are not out yet. */
+  waiting: Waiting | null
+}
+
+interface Waiting {
+  next: number
+  path: string
+  value: SetValueActionT['value']
+  untilMono: number
+  /** The value showed, its PUT failed or the wait ran out. The actions
+   *  go once the conditions are known to hold: unknown input acts on
+   *  nothing, as everywhere else. */
+  ready: boolean
 }
 
 export class Engine {
@@ -244,7 +264,8 @@ export class Engine {
         lastTruths: rule.conditions.map(() => 'unknown' as Tri),
         unconfirmedPuts: 0,
         failedTargets: new Set(),
-        raisedMessages: new Map()
+        raisedMessages: new Map(),
+        waiting: null
       }
       const prior = Object.hasOwn(carried, rule.id)
         ? carried[rule.id]
@@ -347,8 +368,27 @@ export class Engine {
   }
 
   tick(): void {
+    // Conditions first, so a rule that ended on this tick drops what it
+    // still held back instead of letting it go.
     for (const t of this.tracked.values()) this.evaluateRule(t)
     const mono = this.clock.monoMs()
+    for (const t of this.tracked.values()) {
+      const waiting = t.waiting
+      if (waiting === null || waiting.ready || mono < waiting.untilMono) {
+        continue
+      }
+      // The value may never show (a device that does not report it); the
+      // actions after it go out anyway.
+      t.runtime.recordAction({
+        ts: this.clock.wallMs(),
+        kind: 'waitTimedOut',
+        target: waiting.path,
+        value: waiting.value,
+        result: 'ok',
+        detail: 'value not seen; went on'
+      })
+      this.markReady(t)
+    }
     if (
       this.sun.position !== null &&
       mono - this.lastPositionSaveMono > POSITION_SAVE_INTERVAL_MS
@@ -369,7 +409,11 @@ export class Engine {
         if ('path' in cond) paths.add(cond.path)
       }
       for (const action of rule.actions) {
-        if (action.type === 'setSwitch' || action.type === 'pulse') {
+        if (
+          action.type === 'setSwitch' ||
+          action.type === 'pulse' ||
+          action.type === 'setValue'
+        ) {
           paths.add(action.path)
         }
       }
@@ -427,11 +471,22 @@ export class Engine {
   private onInput(path: string, value: unknown): void {
     this.inputs.set(path, { value, receivedAt: this.clock.wallMs() })
     if (path === POSITION_PATH) this.sun.setPosition(value)
-    const ruleIds = this.pathToRuleIds.get(path)
-    if (ruleIds === undefined) return
-    for (const id of ruleIds) {
+    // Only a wait that was there before this value confirms with it: one
+    // this very input starts (its rule reads the path) is not answered yet.
+    const confirmed: Array<[TrackedRule, Waiting]> = []
+    for (const t of this.tracked.values()) {
+      if (t.waiting?.path === path && t.waiting.value === value) {
+        confirmed.push([t, t.waiting])
+      }
+    }
+    // Conditions first: a rule that reads the path it sets may end with
+    // this very value, and its falling edge must drop the held actions.
+    for (const id of this.pathToRuleIds.get(path) ?? []) {
       const t = this.tracked.get(id)
       if (t !== undefined) this.evaluateRule(t)
+    }
+    for (const [t, waiting] of confirmed) {
+      if (t.waiting === waiting) this.markReady(t)
     }
   }
 
@@ -479,6 +534,8 @@ export class Engine {
     // once the PUT is confirmed. A latch is written when it moves, so a
     // crash cannot bring back one that no longer holds.
     if (committed || latchMoved) this.persistRuntimeState()
+    // Held actions that were only waiting for known input.
+    if (t.waiting?.ready === true) this.tryRelease(t)
   }
 
   private executeEffect(t: TrackedRule, effect: RuleEffect): void {
@@ -486,19 +543,161 @@ export class Engine {
       if (this.config.verbose) {
         this.deps.debug(`rule "${t.rule.name}": ${effect.edge} edge`)
       }
-      for (const action of t.rule.actions) {
-        this.applyAction(t, action, effect.edge)
-      }
+      // A new edge drops what the previous one still held back.
+      this.dropWaiting(t)
+      this.runActions(t, effect.edge, 0)
       return
     }
     // Reassert: re-enforce the committed decision on setSwitch targets.
     // Opt-in per rule, and the one case that intentionally overrides a
-    // manual change.
-    if (t.runtime.decision === 'unknown') return
+    // manual change. Not while actions wait for a set-value: they would
+    // overtake it.
+    if (t.runtime.decision === 'unknown' || t.waiting !== null) return
     const edge = t.runtime.decision === 'on' ? 'rising' : 'falling'
     for (const action of t.rule.actions) {
       if (action.type === 'setSwitch') this.applySetSwitch(t, action, edge)
     }
+  }
+
+  /** Runs a rule's actions in their order from `from`. A set-value holds
+   *  back the ones after it until its value shows (`release`). */
+  private runActions(
+    t: TrackedRule,
+    edge: 'rising' | 'falling',
+    from: number
+  ): void {
+    const actions = t.rule.actions
+    for (let i = from; i < actions.length; i++) {
+      const action = actions[i]
+      if (action === undefined) continue
+      if (action.type === 'setValue') {
+        if (edge === 'rising' && this.applySetValue(t, action, i + 1)) return
+        continue
+      }
+      this.applyAction(t, action, edge)
+    }
+  }
+
+  /** The set-value is done waiting for its value; its held actions go
+   *  out as soon as the conditions are known to hold. */
+  private markReady(t: TrackedRule): void {
+    if (t.waiting === null) return
+    t.waiting.ready = true
+    // Fresh truths, not the last tick's: an input may have gone stale or
+    // a time window closed since. evaluateRule ends in tryRelease.
+    if (this.tracked.get(t.rule.id) === t) this.evaluateRule(t)
+    else this.tryRelease(t)
+  }
+
+  /** Lets the held actions go out, unless the rule's conditions are not
+   *  known to hold right now. */
+  private tryRelease(t: TrackedRule): void {
+    const waiting = t.waiting
+    if (waiting === null || !waiting.ready) return
+    const replaced = this.tracked.get(t.rule.id) !== t
+    if (!replaced && combine(t.rule.combinator, t.lastTruths) !== 'true') {
+      return
+    }
+    t.waiting = null
+    // A rule replaced by a reload has a new tracked entry of its own.
+    if (replaced) {
+      t.unconfirmedPuts--
+      return
+    }
+    // Still counted while the held actions go out, as in evaluateRule: a
+    // pulse among them saves the state before a switch after it is sent.
+    this.runActions(t, 'rising', waiting.next)
+    t.unconfirmedPuts--
+    this.persistRuntimeState()
+  }
+
+  private dropWaiting(t: TrackedRule): void {
+    if (t.waiting === null) return
+    t.waiting = null
+    t.unconfirmedPuts--
+  }
+
+  /** PUTs the value; returns whether the actions from `next` wait for it. */
+  private applySetValue(
+    t: TrackedRule,
+    action: SetValueActionT,
+    next: number
+  ): boolean {
+    const actual = this.inputs.get(action.path)?.value
+    if (!this.putExec.isBusy(action.path) && actual === action.value) {
+      t.runtime.recordAction({
+        ts: this.clock.wallMs(),
+        kind: 'skippedAlreadySet',
+        target: action.path,
+        value: action.value,
+        result: 'ok'
+      })
+      return false
+    }
+    if (t.rule.dryRun) {
+      t.runtime.recordAction({
+        ts: this.clock.wallMs(),
+        kind: 'dryRun',
+        target: action.path,
+        value: action.value,
+        result: 'ok',
+        detail: 'would set value'
+      })
+      return false
+    }
+    const holds = next < t.rule.actions.length
+    let waiting: Waiting | null = null
+    if (holds) {
+      waiting = {
+        next,
+        path: action.path,
+        value: action.value,
+        untilMono: this.clock.monoMs() + DEFAULTS.setValueWaitSeconds * 1000,
+        ready: false
+      }
+      t.waiting = waiting
+      t.unconfirmedPuts++
+    }
+    t.unconfirmedPuts++
+    this.putExec.request(action.path, action.value, (ok, detail) => {
+      t.unconfirmedPuts--
+      t.runtime.recordAction({
+        ts: this.clock.wallMs(),
+        kind: 'put',
+        target: action.path,
+        value: action.value,
+        result: ok ? 'ok' : 'failed',
+        detail
+      })
+      if (ok) {
+        // Another output of the rule may still be failing.
+        t.failedTargets.delete(action.path)
+        if (t.failedTargets.size === 0) t.runtime.error = null
+      } else if (detail !== 'superseded') {
+        t.failedTargets.add(action.path)
+        if (detail !== 'stopped') {
+          t.runtime.error = `PUT ${action.path} failed: ${detail ?? 'unknown error'}`
+          this.updateStatus()
+        }
+      }
+      if (
+        ok &&
+        waiting !== null &&
+        t.waiting === waiting &&
+        this.inputs.get(action.path)?.value === action.value
+      ) {
+        // The value showed before this PUT went out, and may not show again.
+        this.markReady(t)
+      }
+      if (waiting !== null && t.waiting === waiting && !ok) {
+        // A failed set still lets the rest go: a siren in the wrong sound
+        // beats none. A stopped engine sends nothing more.
+        if (detail === 'stopped') this.dropWaiting(t)
+        else if (detail !== 'superseded') this.markReady(t)
+      }
+      if (detail !== 'superseded') this.persistRuntimeState()
+    })
+    return holds
   }
 
   private applyAction(
@@ -599,6 +798,9 @@ export class Engine {
         })
         break
       }
+      case 'setValue':
+        // Ordered with the actions after it, in runActions.
+        break
     }
   }
 
@@ -648,8 +850,9 @@ export class Engine {
         detail
       })
       if (ok) {
-        t.runtime.error = null
+        // Another output of the rule may still be failing.
         t.failedTargets.delete(action.path)
+        if (t.failedTargets.size === 0) t.runtime.error = null
       } else if (detail !== 'superseded') {
         t.failedTargets.add(action.path)
         if (detail !== 'stopped') {
@@ -910,6 +1113,12 @@ export class Engine {
           raw === 'true'
             ? `pulse ${action.path} to ${action.value ?? DEFAULTS.pulseValue} for ${action.seconds}s`
             : `no pulse (conditions not met)`
+        )
+      } else if (action.type === 'setValue') {
+        wouldDo.push(
+          raw === 'true'
+            ? `set ${action.path} to ${String(action.value)}`
+            : `leave ${action.path} as it is`
         )
       } else {
         wouldDo.push(

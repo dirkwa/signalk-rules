@@ -26,6 +26,7 @@ export type ActionRecordKind =
   | 'dryRun'
   | 'skippedAlreadySet'
   | 'suppressedCooldown'
+  | 'waitTimedOut'
 
 export interface ActionRecord {
   ts: number

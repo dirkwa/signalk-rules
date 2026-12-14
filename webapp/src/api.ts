@@ -61,6 +61,8 @@ export interface PathMeta {
   units?: string
   description?: string
   supportsPut?: boolean
+  /** Names, or `{ id, name }` pairs, the path takes. */
+  enum?: unknown
 }
 
 /** All self meta keyed by dotted path — the displayName source. */

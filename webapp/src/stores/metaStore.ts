@@ -5,9 +5,14 @@ import {
   fetchSelfSnapshot,
   putDisplayName
 } from '../api'
-import { snapshotPaths, type ValueKind } from '../pathCatalog'
+import {
+  choicesOf,
+  snapshotPaths,
+  type Choice,
+  type ValueKind
+} from '../pathCatalog'
 
-export type { ValueKind }
+export type { Choice, ValueKind }
 
 export interface PathInfo {
   path: string
@@ -15,6 +20,9 @@ export interface PathInfo {
   units?: string
   description?: string
   supportsPut?: boolean
+  /** The values the path takes, from its metadata (`meta.enum`), with
+   *  the label to show for each. */
+  choices?: Choice[]
   lastValueKind: ValueKind
   /** Value captured from the one-shot snapshot at load time. */
   snapshotValue?: unknown
@@ -59,6 +67,7 @@ export const useMetaStore = create<MetaState>()((set, get) => ({
           description:
             typeof m?.description === 'string' ? m.description : undefined,
           supportsPut: m?.supportsPut === true ? true : undefined,
+          choices: choicesOf(m?.enum),
           lastValueKind: k?.kind ?? 'unknown',
           snapshotValue: k?.value
         }

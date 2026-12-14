@@ -473,3 +473,57 @@ describe('validateRulesDoc', () => {
     })
   })
 })
+
+describe('set-value actions', () => {
+  const SOUND = 'zigbee.main.sonoffAlert.alarmSoundType'
+  const withValue = (value: unknown) =>
+    doc(
+      baseRule({
+        actions: [
+          { type: 'setValue', path: SOUND, value } as RuleT['actions'][number],
+          { type: 'setSwitch', path: 'zigbee.main.sonoffAlert.sirenOn' }
+        ]
+      })
+    )
+
+  it('takes a name, a number or true/false', () => {
+    for (const value of ['siren_emergency', 10, 0.5, true, false]) {
+      expect(validateRulesDoc(withValue(value)).ok).toBe(true)
+    }
+  })
+
+  it('refuses a missing value and anything else', () => {
+    for (const value of [undefined, null, { id: 1 }, ['a']]) {
+      expect(validateRulesDoc(withValue(value)).ok).toBe(false)
+    }
+  })
+
+  it('asks once for a value not chosen yet', () => {
+    const r = validateRulesDoc(withValue(''))
+    expect(r.ok).toBe(false)
+    if (r.ok) return
+    expect(r.errors).toEqual([
+      expect.objectContaining({
+        path: '/rules/0/actions/0/value',
+        message: 'choose a value to set'
+      })
+    ])
+  })
+
+  it('does not count two rules setting one value as a fight', () => {
+    const r = validateRulesDoc({
+      version: 1,
+      rules: [
+        baseRule({
+          actions: [{ type: 'setValue', path: SOUND, value: 'tone_chirp' }]
+        }),
+        baseRule({
+          id: 'bbbbbbbb-1111-2222-3333-444444444444',
+          actions: [{ type: 'setValue', path: SOUND, value: 'siren_rising' }]
+        })
+      ]
+    })
+    expect(r.ok).toBe(true)
+    expect(r.warnings).toEqual([])
+  })
+})

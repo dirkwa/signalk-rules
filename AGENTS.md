@@ -1,7 +1,7 @@
 # signalk-rules
 
 A Signal K plugin + webapp: a simple rules engine for switching
-automation ("WHEN conditions THEN switch/pulse/notify"), configured in
+automation ("WHEN conditions THEN switch/pulse/set value/notify"), configured in
 a sentence-style web UI. Two halves in one npm package:
 
 - **Plugin** (`src/`): the engine. Subscribes to self deltas via
@@ -96,6 +96,18 @@ a sentence-style web UI. Two halves in one npm package:
     armed. One that stops being it calls `standDown()`, whose pulse
     reverts retry until they go through. `rules.json`
     is the `signalk-rules/rules` dataset, put in place byte for byte.
+
+13. **Actions run in their order.** A `setValue` (rising edge only)
+    holds back the actions after it (`TrackedRule.waiting`) until its
+    value shows on the path, its PUT fails, or
+    `DEFAULTS.setValueWaitSeconds` pass: a siren started next must play
+    the sound just set. Even then they go only while the rule's
+    conditions are known to hold, and conditions are evaluated before a
+    release, so a value that ends the rule drops them. The hold counts
+    as an unconfirmed PUT, so the decision is not saved while it lasts;
+    a new edge drops it, and reassert waits for it. The webapp offers
+    only values the path takes (`meta.enum`, names or `{id, name}`,
+    on/off, a number), never free text.
 
 ## REST API (`src/api.ts`)
 

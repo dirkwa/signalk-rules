@@ -150,6 +150,8 @@ function describeAction(kind: string): string {
       return 'already at'
     case 'suppressedCooldown':
       return 'suppressed'
+    case 'waitTimedOut':
+      return 'went on without'
     default:
       return kind
   }
