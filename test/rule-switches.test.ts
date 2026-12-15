@@ -152,9 +152,8 @@ describe('RuleSwitches', () => {
 
   it('serves the current values, for seeding the engine', () => {
     const h = harness([rule(ID_A, 'heater', { enabled: false })])
-    expect(h.switches.current(`automation.rules.${ID_A}.active`)).toBe(
-      undefined
-    )
+    // A paused rule is off before anything was sent.
+    expect(h.switches.current(`automation.rules.${ID_A}.active`)).toBe(false)
     h.switches.sync()
     expect(h.switches.current(`automation.rules.${ID_A}.enabled`)).toBe(false)
     expect(h.switches.current(`automation.rules.${ID_A}.active`)).toBe(false)
@@ -162,6 +161,12 @@ describe('RuleSwitches', () => {
     // A saved document counts before it is synced.
     h.setDoc([rule(ID_A, 'heater', { enabled: true })])
     expect(h.switches.current(`automation.rules.${ID_A}.enabled`)).toBe(true)
+    // Paused in a save: off at once, not the on-state sent before.
+    h.setDecisions(new Map([[ID_A, 'on']]))
+    h.switches.sync()
+    expect(h.switches.current(`automation.rules.${ID_A}.active`)).toBe(true)
+    h.setDoc([rule(ID_A, 'heater', { enabled: false })])
+    expect(h.switches.current(`automation.rules.${ID_A}.active`)).toBe(false)
     // A rule removed from it no longer counts, though not yet withdrawn.
     h.setDoc([])
     expect(h.switches.current(`automation.rules.${ID_A}.active`)).toBe(

@@ -98,6 +98,9 @@ export class RuleSwitches {
     for (const rule of this.deps.getDoc().rules) {
       if (path === enabledPath(rule.id)) return rule.enabled
       if (path === activePath(rule.id)) {
+        // Paused in this save: report what the sync will send, as
+        // `activeOf` does, not the on-state published before.
+        if (!rule.enabled) return this.deps.decisions() === null ? null : false
         return this.published.get(rule.id)?.active
       }
     }
