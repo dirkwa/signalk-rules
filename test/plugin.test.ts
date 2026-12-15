@@ -229,6 +229,10 @@ function fakeRouter() {
     body?: unknown,
     headers: Record<string, string> = {}
   ): Promise<FakeRes> => {
+    let answered = (): void => undefined
+    const done = new Promise<void>((resolve) => {
+      answered = resolve
+    })
     const res: FakeRes = {
       statusCode: 200,
       headers: {},
@@ -243,6 +247,7 @@ function fakeRouter() {
       },
       json(b) {
         this.body = b
+        answered()
         return this
       }
     }
@@ -250,8 +255,15 @@ function fakeRouter() {
     const handler = routes.get(`${method} ${p}`)
     if (!handler) throw new Error(`no route ${method} ${p}`)
     handler(req, res)
-    // A save runs behind the write queue and the store's file write.
-    for (let i = 0; i < 20 && res.body === undefined; i++) await settle()
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([
+      done,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`no answer to ${method} ${p}`))
+        }, 2000)
+      })
+    ]).finally(() => clearTimeout(timer))
     return res
   }
   return { router, call }

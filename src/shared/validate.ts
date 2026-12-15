@@ -196,16 +196,32 @@ function checkRuleSwitchLoops(
     set.add(to)
     edges.set(from, set)
   }
+  // Who writes each rule's on/off path; `.active` is refused as a target.
+  const writers = new Map<string, Set<string>>()
   for (const rule of rules) {
-    for (const cond of rule.conditions) {
-      const other = 'path' in cond ? ruleOf(cond.path) : undefined
-      if (other !== undefined) add(other, rule.id)
-    }
     for (const action of rule.actions) {
-      // Only the on/off path changes another rule; `.active` is refused.
       if (!('path' in action) || !action.path.endsWith('.enabled')) continue
       const other = ruleOf(action.path)
-      if (other !== undefined) add(rule.id, other)
+      if (other === undefined) continue
+      // Switching a rule on or off changes its decision, so its `.active`.
+      add(rule.id, other)
+      const set = writers.get(other) ?? new Set<string>()
+      set.add(rule.id)
+      writers.set(other, set)
+    }
+  }
+  for (const rule of rules) {
+    for (const cond of rule.conditions) {
+      if (!('path' in cond)) continue
+      const other = ruleOf(cond.path)
+      if (other === undefined) continue
+      if (cond.path.endsWith('.active')) {
+        add(other, rule.id)
+      } else {
+        // `.enabled` follows the document, not the other rule's
+        // decision: only the rules that switch it change it.
+        for (const writer of writers.get(other) ?? []) add(writer, rule.id)
+      }
     }
   }
   const names = new Map(rules.map((r) => [r.id, r.name]))

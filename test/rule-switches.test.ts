@@ -150,15 +150,18 @@ describe('RuleSwitches', () => {
     expect(h.values()[`automation.rules.${ID_B}.active`]).toBeNull()
   })
 
-  it('serves the values it sent, for seeding the engine', () => {
+  it('serves the current values, for seeding the engine', () => {
     const h = harness([rule(ID_A, 'heater', { enabled: false })])
-    expect(h.switches.current(`automation.rules.${ID_A}.enabled`)).toBe(
+    expect(h.switches.current(`automation.rules.${ID_A}.active`)).toBe(
       undefined
     )
     h.switches.sync()
     expect(h.switches.current(`automation.rules.${ID_A}.enabled`)).toBe(false)
     expect(h.switches.current(`automation.rules.${ID_A}.active`)).toBe(false)
     expect(h.switches.current('automation.rules.other.active')).toBe(undefined)
+    // A saved document counts before it is synced.
+    h.setDoc([rule(ID_A, 'heater', { enabled: true })])
+    expect(h.switches.current(`automation.rules.${ID_A}.enabled`)).toBe(true)
   })
 
   it('reads every rule as null while another server runs the rules', () => {

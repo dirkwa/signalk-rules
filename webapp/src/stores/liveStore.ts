@@ -99,15 +99,17 @@ export const useLiveStore = create<LiveState>()((set) => {
     )
   }
 
-  // A slow /state answer can arrive after a newer one; only the latest
-  // poll may update the state and the rule flags.
+  // A slow /state answer can arrive after a newer one: apply an answer
+  // only if none sent later was applied yet, so slow answers still count.
   let pollSeq = 0
+  let appliedSeq = 0
   async function poll(): Promise<void> {
     const seq = ++pollSeq
     const savedSeq = useRulesStore.getState().savedSeq
     try {
       const engine = await getEngineState()
-      if (seq !== pollSeq) return
+      if (seq <= appliedSeq) return
+      appliedSeq = seq
       set({ engine, engineError: false })
       // The state carries each rule's flag: follow a pause or resume
       // from a display without a reload. A standby server lists none,
@@ -121,7 +123,9 @@ export const useLiveStore = create<LiveState>()((set) => {
         rules.adoptEnabled(new Map(engine.rules.map((r) => [r.id, r.enabled])))
       }
     } catch {
-      if (seq === pollSeq) set({ engineError: true })
+      if (seq <= appliedSeq) return
+      appliedSeq = seq
+      set({ engineError: true })
     }
   }
 

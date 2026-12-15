@@ -225,10 +225,15 @@ export const useRulesStore = create<RulesState>()((set, get) => {
         const editedMeanwhile = get().draft !== draft
         set({
           saved: structuredClone(doc),
+          // The warnings of an edit made meanwhile stay with it.
           ...(editedMeanwhile
             ? {}
-            : { draft: structuredClone(doc), ...validate(doc), dirty: false }),
-          warnings: result.warnings,
+            : {
+                draft: structuredClone(doc),
+                ...validate(doc),
+                warnings: result.warnings,
+                dirty: false
+              }),
           saving: false,
           savedSeq: get().savedSeq + 1
         })

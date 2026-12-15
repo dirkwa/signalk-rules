@@ -615,6 +615,34 @@ describe('rule switch paths', () => {
     expect(r.ok).toBe(false)
   })
 
+  it("does not warn when rules only read each other's on/off flag", () => {
+    const a = 'aaaaaaaa-1111-2222-3333-444444444444'
+    const b = 'bbbbbbbb-1111-2222-3333-444444444444'
+    const r = validateRulesDoc(
+      doc(
+        baseRule({
+          id: a,
+          conditions: [
+            { type: 'switch', path: `automation.rules.${b}.enabled`, equals: 1 }
+          ]
+        }),
+        baseRule({
+          id: b,
+          conditions: [
+            { type: 'switch', path: `automation.rules.${a}.enabled`, equals: 1 }
+          ],
+          actions: [{ type: 'setSwitch', path: 'electrical.switches.x.state' }]
+        })
+      )
+    )
+    expect(r.ok).toBe(true)
+    if (r.ok) {
+      expect(r.warnings.some((w) => w.message.includes('in a loop'))).toBe(
+        false
+      )
+    }
+  })
+
   it('does not warn about a one-way switch', () => {
     const r = validateRulesDoc(
       doc(

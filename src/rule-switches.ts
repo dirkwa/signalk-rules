@@ -90,8 +90,13 @@ export class RuleSwitches {
    *  engine: the server's copy may be one a crashed run left behind,
    *  and the bus does not replay it to a new subscriber. */
   current(path: string): boolean | null | undefined {
+    // From the document, not from what was sent: a save reloads the
+    // engine before the switches are synced, and a rule added in it
+    // must not start on the flag the save just changed.
+    for (const rule of this.deps.getDoc().rules) {
+      if (path === enabledPath(rule.id)) return rule.enabled
+    }
     for (const [id, p] of this.published) {
-      if (path === enabledPath(id)) return p.enabled
       if (path === activePath(id)) return p.active
     }
     return undefined

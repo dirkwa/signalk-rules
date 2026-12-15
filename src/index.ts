@@ -110,6 +110,9 @@ const plugin = (app: ServerAPI): Plugin => {
         throw new StaleRulesError()
       }
       await store.saveRules(next)
+      // The plugin restarted while the file was written; the new run
+      // reads the file again once this write is done.
+      if (queuedBy !== generation) throw new Error('plugin restarted')
       rulesSaved(next)
     })
   }
@@ -163,6 +166,19 @@ const plugin = (app: ServerAPI): Plugin => {
       if (loaded.error !== undefined) app.setPluginError(loaded.error)
       doc = loaded.doc
       startedAt = Date.now()
+      // A write from the previous run may still be renaming its file
+      // over the one just read: read it once more after any such write.
+      void exclusive(() => {
+        if (runGeneration !== generation) return Promise.resolve()
+        const again = rulesStore.loadRules()
+        if (
+          again.error === undefined &&
+          JSON.stringify(again.doc) !== JSON.stringify(doc)
+        ) {
+          rulesSaved(again.doc)
+        }
+        return Promise.resolve()
+      })
 
       const runEngine = (takeOver: boolean): void => {
         // The new engine reverts any pulse still on disk itself.
@@ -262,6 +278,7 @@ const plugin = (app: ServerAPI): Plugin => {
             )
             throw err
           }
+          if (runGeneration !== generation) throw new Error('plugin stopped')
           rulesSaved(next)
         },
         decisions: () => engine?.decisionsById() ?? null
@@ -274,8 +291,16 @@ const plugin = (app: ServerAPI): Plugin => {
         app as MultihelmHost,
         rulesDataset({
           rulesFile: () => rulesStore.rulesFile(),
-          exclusive,
+          // A peer's rules that arrive for a stopped run are not written:
+          // the next run gets them from Multihelm again.
+          exclusive: (fn) =>
+            exclusive(() =>
+              runGeneration === generation
+                ? fn()
+                : Promise.reject(new Error('plugin stopped'))
+            ),
           rulesReplaced: (next) => {
+            if (runGeneration !== generation) return
             revisionCount++
             doc = next
             engine?.reload(next)
