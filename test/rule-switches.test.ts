@@ -162,6 +162,11 @@ describe('RuleSwitches', () => {
     // A saved document counts before it is synced.
     h.setDoc([rule(ID_A, 'heater', { enabled: true })])
     expect(h.switches.current(`automation.rules.${ID_A}.enabled`)).toBe(true)
+    // A rule removed from it no longer counts, though not yet withdrawn.
+    h.setDoc([])
+    expect(h.switches.current(`automation.rules.${ID_A}.active`)).toBe(
+      undefined
+    )
   })
 
   it('reads every rule as null while another server runs the rules', () => {

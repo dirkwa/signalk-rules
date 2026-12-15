@@ -93,11 +93,13 @@ export class RuleSwitches {
     // From the document, not from what was sent: a save reloads the
     // engine before the switches are synced, and a rule added in it
     // must not start on the flag the save just changed.
+    // A rule removed in the save is still published until the sync, but
+    // its last `.active` must not seed a rule added in the same save.
     for (const rule of this.deps.getDoc().rules) {
       if (path === enabledPath(rule.id)) return rule.enabled
-    }
-    for (const [id, p] of this.published) {
-      if (path === activePath(id)) return p.active
+      if (path === activePath(rule.id)) {
+        return this.published.get(rule.id)?.active
+      }
     }
     return undefined
   }

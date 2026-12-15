@@ -128,7 +128,6 @@ export function RuleEditorPage({ ruleId, onBack }: RuleEditorPageProps) {
         <input
           id={`rule-description-${rule.id}`}
           value={rule.description ?? ''}
-          maxLength={200}
           placeholder="Description for displays (optional)"
           onChange={(e) => {
             const text = e.target.value
