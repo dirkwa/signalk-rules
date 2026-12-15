@@ -205,6 +205,7 @@ describe('the rules dataset', () => {
     const replaced: RulesDocT[] = []
     const ds = rulesDataset({
       rulesFile: () => file,
+      exclusive: (fn) => fn(),
       rulesReplaced: (doc) => replaced.push(doc)
     })
     return { dir, file, replaced, ds }

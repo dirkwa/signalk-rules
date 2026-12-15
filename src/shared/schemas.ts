@@ -193,6 +193,8 @@ export const RuleOptions = Type.Object({
 export const Rule = Type.Object({
   id: Type.String({ pattern: '^[a-z0-9-]{8,64}$' }),
   name: Type.String({ minLength: 1, maxLength: 80 }),
+  /** Shown beside the rule's switch on displays (the paths' meta). */
+  description: Type.Optional(Type.String({ maxLength: 200 })),
   enabled: Type.Boolean({ default: true }),
   dryRun: Type.Boolean({ default: false }),
   combinator: Type.Union([Type.Literal('all'), Type.Literal('any')]),

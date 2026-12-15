@@ -9,6 +9,7 @@ import { MISSING_VALUE, renderMessage } from './shared/message.js'
 import { formatValue } from './shared/units.js'
 import type {
   ConditionState,
+  Decision,
   EngineState,
   RuleState,
   RuleTestResult,
@@ -33,6 +34,7 @@ import {
 } from './actions.js'
 import { SunTracker } from './sun.js'
 import { notificationState } from './shared/notifications.js'
+import { isRuleSwitchPath } from './shared/switch-paths.js'
 import type { PersistedDecision, RulesStore } from './store.js'
 
 const POSITION_PATH = 'navigation.position'
@@ -106,6 +108,9 @@ export interface EngineDeps {
   setError(msg: string): void
   debug(msg: string): void
   store: RulesStore
+  /** A rule committed a new decision. Start and reload can commit
+   *  decisions too, so a caller still reads them after either. */
+  decisionChanged?(): void
   clock?: EngineClock
   /** Tests set false and call tick() manually. */
   scheduleTick?: boolean
@@ -431,6 +436,12 @@ export class Engine {
       }
     }
     for (const path of wanted) {
+      // A reload changes rules' on/off flags before they are published:
+      // read them again, or a rule would act on the flag just replaced.
+      if (this.subscriptions.has(path) && isRuleSwitchPath(path)) {
+        this.inputs.delete(path)
+        this.seedInput(path)
+      }
       if (!this.subscriptions.has(path)) {
         this.seedInput(path)
         this.subscriptions.set(
@@ -534,6 +545,7 @@ export class Engine {
     // once the PUT is confirmed. A latch is written when it moves, so a
     // crash cannot bring back one that no longer holds.
     if (committed || latchMoved) this.persistRuntimeState()
+    if (committed) this.deps.decisionChanged?.()
     // Held actions that were only waiting for known input.
     if (t.waiting?.ready === true) this.tryRelease(t)
   }
@@ -954,6 +966,14 @@ export class Engine {
 
   // ------------------------------------------------------------------- state
 
+  /** Committed decision of every rule the engine runs, by id; paused
+   *  rules are absent. Cheap enough to read on every tick. */
+  decisionsById(): Map<string, Decision> {
+    const out = new Map<string, Decision>()
+    for (const [id, t] of this.tracked) out.set(id, t.runtime.decision)
+    return out
+  }
+
   getDoc(): RulesDocT {
     return this.doc
   }
@@ -963,7 +983,8 @@ export class Engine {
     let staleInputs = 0
     const ttlMs = this.config.defaultStaleSeconds * 1000
     for (const [path, reading] of this.inputs) {
-      if (path.startsWith(NOTIFICATIONS_PREFIX)) continue
+      if (path.startsWith(NOTIFICATIONS_PREFIX) || isRuleSwitchPath(path))
+        continue
       if (ttlMs > 0 && wallNow - reading.receivedAt > ttlMs) staleInputs++
     }
     return {

@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { Engine } from './engine.js'
 import { RulesStore } from './store.js'
-import { registerApiRoutes } from './api.js'
+import { registerApiRoutes, StaleRulesError } from './api.js'
+import { RuleSwitches } from './rule-switches.js'
+import { isRuleSwitchPath } from './shared/switch-paths.js'
 import {
   followMultihelm,
   rulesDataset,
@@ -57,6 +59,63 @@ const plugin = (app: ServerAPI): Plugin => {
   let mode: Mode = 'waiting'
   let follower: MultihelmFollower | null = null
   let startedAt = 0
+  let switches: RuleSwitches | null = null
+
+  let switchSyncQueued = false
+  const scheduleSwitchSync = (): void => {
+    if (switchSyncQueued) return
+    switchSyncQueued = true
+    setImmediate(() => {
+      switchSyncQueued = false
+      switches?.sync()
+    })
+  }
+
+  // Which start of the plugin a write was queued by: a write still
+  // queued when the plugin restarts must not land on the new run.
+  let generation = 0
+  // Changes with every document the plugin adopts; the webapp sends it
+  // back with a save so one built from an older read is refused.
+  let revisionCount = 0
+  const revision = (): string => `${startedAt}-${revisionCount}`
+
+  const rulesSaved = (next: RulesDocT): void => {
+    revisionCount++
+    doc = next
+    engine?.reload(next)
+    follower?.changed()
+    switches?.sync()
+  }
+
+  // The webapp and the rule switches both write the whole document:
+  // one write at a time, each reading the document inside its turn, or
+  // one would save a copy missing the other's change, and both would
+  // race on the same temp file.
+  let rulesWrites: Promise<unknown> = Promise.resolve()
+  const exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = rulesWrites.then(fn)
+    rulesWrites = run.catch(() => undefined)
+    return run
+  }
+  const saveRules = (
+    next: RulesDocT,
+    expectedRevision?: string
+  ): Promise<void> => {
+    const queuedBy = generation
+    return exclusive(async () => {
+      if (store === null || queuedBy !== generation) {
+        throw new Error('plugin not started')
+      }
+      if (expectedRevision !== undefined && expectedRevision !== revision()) {
+        throw new StaleRulesError()
+      }
+      await store.saveRules(next)
+      // The plugin restarted while the file was written; the new run
+      // reads the file again once this write is done.
+      if (queuedBy !== generation) throw new Error('plugin restarted')
+      rulesSaved(next)
+    })
+  }
 
   return {
     id: PLUGIN_ID,
@@ -99,12 +158,27 @@ const plugin = (app: ServerAPI): Plugin => {
         defaultStaleSeconds: cfg.defaultStaleSeconds ?? 300,
         verbose: cfg.verboseLog ?? false
       }
+      generation++
+      const runGeneration = generation
       const rulesStore = new RulesStore(app.getDataDirPath())
       store = rulesStore
       const loaded = rulesStore.loadRules()
       if (loaded.error !== undefined) app.setPluginError(loaded.error)
       doc = loaded.doc
       startedAt = Date.now()
+      // A write from the previous run may still be renaming its file
+      // over the one just read: read it once more after any such write.
+      void exclusive(() => {
+        if (runGeneration !== generation) return Promise.resolve()
+        const again = rulesStore.loadRules()
+        if (
+          again.error === undefined &&
+          JSON.stringify(again.doc) !== JSON.stringify(doc)
+        ) {
+          rulesSaved(again.doc)
+        }
+        return Promise.resolve()
+      })
 
       const runEngine = (takeOver: boolean): void => {
         // The new engine reverts any pulse still on disk itself.
@@ -115,7 +189,11 @@ const plugin = (app: ServerAPI): Plugin => {
             app.streambundle
               .getSelfBus(path as Path)
               .onValue((normalized) => cb(normalized.value)),
-          getCurrent: (path) => app.getSelfPath(path),
+          getCurrent: (path) => {
+            if (!isRuleSwitchPath(path)) return app.getSelfPath(path)
+            const value = switches?.current(path)
+            return value === undefined ? undefined : { value }
+          },
           put: (path, value, cb) => app.putSelfPath(path, value, cb),
           sendDelta: (delta) => app.handleMessage(PLUGIN_ID, delta as Delta),
           getUnits: (path) => {
@@ -136,7 +214,10 @@ const plugin = (app: ServerAPI): Plugin => {
           setStatus: (msg) => app.setPluginStatus(msg),
           setError: (msg) => app.setPluginError(msg),
           debug: (msg) => app.debug(msg),
-          store: rulesStore
+          store: rulesStore,
+          // Deferred: a rule may read another rule's path, and sending it
+          // from inside the evaluation would re-enter the engine.
+          decisionChanged: () => scheduleSwitchSync()
         })
         try {
           started.start(doc, { takeOver })
@@ -165,6 +246,7 @@ const plugin = (app: ServerAPI): Plugin => {
         mode = next
         if (!runsRules(next) || takesOver) standDown()
         if (runsRules(next) && engine === null) runEngine(next === 'master')
+        switches?.sync()
         if (next === 'member') {
           app.setPluginStatus("Another of the boat's servers runs the rules")
         } else if (next === 'waiting') {
@@ -174,14 +256,55 @@ const plugin = (app: ServerAPI): Plugin => {
         }
       }
 
+      const ruleSwitches = new RuleSwitches({
+        sendDelta: (delta) => app.handleMessage(PLUGIN_ID, delta as Delta),
+        registerPut: (path, handler) =>
+          app.registerPutHandler(
+            'vessels.self',
+            path,
+            (_context, _path, value, callback) =>
+              handler(value, callback) ?? { state: 'PENDING' },
+            PLUGIN_ID
+          ),
+        getDoc: () => doc,
+        exclusive,
+        save: async (next) => {
+          if (runGeneration !== generation) throw new Error('plugin stopped')
+          try {
+            await rulesStore.saveRules(next)
+          } catch (err) {
+            app.setPluginError(
+              `cannot save rules: ${err instanceof Error ? err.message : String(err)}`
+            )
+            throw err
+          }
+          if (runGeneration !== generation) throw new Error('plugin stopped')
+          rulesSaved(next)
+        },
+        decisions: () => engine?.decisionsById() ?? null
+      })
+      switches = ruleSwitches
+
       mode = 'waiting'
+      ruleSwitches.sync()
       follower = followMultihelm(
         app as MultihelmHost,
         rulesDataset({
           rulesFile: () => rulesStore.rulesFile(),
+          // A peer's rules that arrive for a stopped run are not written:
+          // the next run gets them from Multihelm again.
+          exclusive: (fn) =>
+            exclusive(() =>
+              runGeneration === generation
+                ? fn()
+                : Promise.reject(new Error('plugin stopped'))
+            ),
           rulesReplaced: (next) => {
+            if (runGeneration !== generation) return
+            revisionCount++
             doc = next
             engine?.reload(next)
+            switches?.sync()
             app.debug('rules taken over from another server')
           }
         }),
@@ -191,6 +314,9 @@ const plugin = (app: ServerAPI): Plugin => {
     },
 
     stop: () => {
+      generation++
+      switches?.clear()
+      switches = null
       follower?.stop()
       follower = null
       steppedDown?.abandonReverts()
@@ -218,11 +344,8 @@ const plugin = (app: ServerAPI): Plugin => {
           startedAt,
           standby: mode === 'member' ? 'member' : 'waiting'
         }),
-        rulesSaved: (next) => {
-          doc = next
-          engine?.reload(next)
-          follower?.changed()
-        },
+        saveRules,
+        revision,
         onError: (msg) => app.setPluginError(msg)
       })
     }

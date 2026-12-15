@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { EngineState } from '../../../src/shared/state-types'
 import { getEngineState } from '../api'
+import { useRulesStore } from './rulesStore'
 
 interface LiveState {
   /** Latest raw SK values for every path referenced by the draft. */
@@ -98,11 +99,32 @@ export const useLiveStore = create<LiveState>()((set) => {
     )
   }
 
+  // A slow /state answer can arrive after a newer one: apply an answer
+  // only if none sent later was applied yet, so slow answers still count.
+  let pollSeq = 0
+  let appliedSeq = 0
   async function poll(): Promise<void> {
+    const seq = ++pollSeq
+    const savedSeq = useRulesStore.getState().savedSeq
     try {
       const engine = await getEngineState()
+      if (seq <= appliedSeq) return
+      appliedSeq = seq
       set({ engine, engineError: false })
+      // The state carries each rule's flag: follow a pause or resume
+      // from a display without a reload. A standby server lists none,
+      // and one read before or during a save would undo it.
+      const rules = useRulesStore.getState()
+      if (
+        engine.standby === undefined &&
+        !rules.saving &&
+        rules.savedSeq === savedSeq
+      ) {
+        rules.adoptEnabled(new Map(engine.rules.map((r) => [r.id, r.enabled])))
+      }
     } catch {
+      if (seq <= appliedSeq) return
+      appliedSeq = seq
       set({ engineError: true })
     }
   }

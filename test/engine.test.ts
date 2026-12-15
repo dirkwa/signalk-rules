@@ -69,6 +69,7 @@ interface HarnessOptions {
   reply?: (path: string) => Promise<unknown> | undefined
   /** Metadata units by path. */
   units?: Record<string, string>
+  decisionChanged?: () => void
 }
 
 function harness(
@@ -106,7 +107,8 @@ function harness(
     debug: () => undefined,
     store: new RulesStore(dir),
     clock,
-    scheduleTick: false
+    scheduleTick: false,
+    ...(opts.decisionChanged ? { decisionChanged: opts.decisionChanged } : {})
   }
   const engine = new Engine(
     { tickSeconds: 1, defaultStaleSeconds: 300, verbose: false },
@@ -166,6 +168,47 @@ describe('Engine — follow rules', () => {
       { path: HEATER, value: 1 },
       { path: HEATER, value: 0 }
     ])
+  })
+
+  it('reports each committed decision as it happens', async () => {
+    const seen: string[] = []
+    h = harness(
+      { [HEATER]: 0 },
+      {
+        decisionChanged: () =>
+          seen.push(
+            h.engine.decisionsById().get(waterHeaterRule().id) ?? 'none'
+          )
+      }
+    )
+    h.engine.start(doc(waterHeaterRule()))
+    await flush()
+    expect(seen).toEqual([])
+    h.push(SOLAR, 5)
+    expect(seen).toEqual(['on'])
+    h.clock.advance(5000)
+    h.push(SOLAR, 2)
+    expect(seen).toEqual(['on'])
+    h.clock.advance(5000)
+    h.push(SOLAR, 0.3)
+    expect(seen).toEqual(['on', 'off'])
+  })
+
+  it("reads another rule's flag again on a reload", async () => {
+    const flag = 'automation.rules.bbbbbbbb-1111.enabled'
+    h = harness({ [HEATER]: 0, [flag]: true })
+    const rule = waterHeaterRule({
+      enabled: false,
+      conditions: [{ type: 'switch', path: flag, equals: 1 }]
+    })
+    h.engine.start(doc(rule))
+    await flush()
+    // One save enables this rule and pauses the other; the flag is not
+    // published yet when the engine reloads.
+    h.model[flag] = false
+    h.engine.reload(doc({ ...rule, enabled: true }))
+    await flush()
+    expect(h.puts).toEqual([])
   })
 
   it('suppresses the startup PUT when the switch already agrees', async () => {

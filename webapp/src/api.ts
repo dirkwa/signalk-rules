@@ -14,24 +14,51 @@ export function getRules(): Promise<RulesDocT> {
   return getJson(`${PLUGIN_BASE}/rules`)
 }
 
+/** Same header as the plugin's REVISION_HEADER (src/api.ts). */
+const REVISION_HEADER = 'X-Rules-Revision'
+
+/** The rules with the revision a save must name to be accepted. */
+export async function getRulesForSave(): Promise<{
+  doc: RulesDocT
+  revision: string | null
+}> {
+  const url = `${PLUGIN_BASE}/rules`
+  const res = await fetch(url, { credentials: 'include' })
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`)
+  return {
+    doc: (await res.json()) as RulesDocT,
+    revision: res.headers.get(REVISION_HEADER)
+  }
+}
+
 export interface SaveResult {
   ok: boolean
   warnings: ValidationIssue[]
   errors?: ValidationIssue[]
   error?: string
+  /** The rules changed on the server after `revision` was read. */
+  stale?: boolean
 }
 
-export async function putRules(doc: RulesDocT): Promise<SaveResult> {
+export async function putRules(
+  doc: RulesDocT,
+  revision?: string | null
+): Promise<SaveResult> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json'
+  }
+  if (revision) headers[REVISION_HEADER] = revision
   const res = await fetch(`${PLUGIN_BASE}/rules`, {
     method: 'PUT',
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(doc)
   })
   const body = (await res.json().catch(() => null)) as SaveResult | null
   if (body === null) {
     throw new Error(`save failed: HTTP ${res.status}`)
   }
+  if (res.status === 409 && body.stale === true) return body
   if (!res.ok && res.status !== 400) {
     throw new Error(body.error ?? `save failed: HTTP ${res.status}`)
   }

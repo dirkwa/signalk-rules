@@ -527,3 +527,140 @@ describe('set-value actions', () => {
     expect(r.warnings).toEqual([])
   })
 })
+
+describe('rule switch paths', () => {
+  const own = 'automation.rules.aaaaaaaa-1111-2222-3333-444444444444'
+
+  it('refuses a rule that reads its own switch', () => {
+    const r = validateRulesDoc(
+      doc(
+        baseRule({
+          conditions: [{ type: 'switch', path: `${own}.active`, equals: 0 }]
+        })
+      )
+    )
+    expect(r.ok).toBe(false)
+  })
+
+  it('refuses a rule that switches itself', () => {
+    const r = validateRulesDoc(
+      doc(
+        baseRule({ actions: [{ type: 'setSwitch', path: `${own}.enabled` }] })
+      )
+    )
+    expect(r.ok).toBe(false)
+  })
+
+  it("lets a rule read another rule's switch", () => {
+    const r = validateRulesDoc(
+      doc(
+        baseRule({
+          conditions: [
+            {
+              type: 'switch',
+              path: 'automation.rules.bbbbbbbb-1111.active',
+              equals: 1
+            }
+          ]
+        })
+      )
+    )
+    expect(r.ok).toBe(true)
+  })
+  it('warns when two rules switch each other', () => {
+    const a = 'aaaaaaaa-1111-2222-3333-444444444444'
+    const b = 'bbbbbbbb-1111-2222-3333-444444444444'
+    const r = validateRulesDoc(
+      doc(
+        baseRule({
+          id: a,
+          name: 'A',
+          conditions: [
+            { type: 'switch', path: `automation.rules.${b}.active`, equals: 1 }
+          ],
+          actions: [
+            { type: 'setSwitch', path: `automation.rules.${b}.enabled` }
+          ]
+        }),
+        baseRule({
+          id: b,
+          name: 'B',
+          actions: [
+            { type: 'setSwitch', path: `automation.rules.${a}.enabled` }
+          ]
+        })
+      )
+    )
+    expect(r.ok).toBe(true)
+    if (r.ok) {
+      expect(
+        r.warnings.filter((w) => w.message.includes('in a loop')).length
+      ).toBeGreaterThan(0)
+    }
+  })
+
+  it("refuses an action on another rule's active path", () => {
+    const r = validateRulesDoc(
+      doc(
+        baseRule({
+          actions: [
+            {
+              type: 'setSwitch',
+              path: 'automation.rules.bbbbbbbb-1111.active'
+            }
+          ]
+        })
+      )
+    )
+    expect(r.ok).toBe(false)
+  })
+
+  it("does not warn when rules only read each other's on/off flag", () => {
+    const a = 'aaaaaaaa-1111-2222-3333-444444444444'
+    const b = 'bbbbbbbb-1111-2222-3333-444444444444'
+    const r = validateRulesDoc(
+      doc(
+        baseRule({
+          id: a,
+          conditions: [
+            { type: 'switch', path: `automation.rules.${b}.enabled`, equals: 1 }
+          ]
+        }),
+        baseRule({
+          id: b,
+          conditions: [
+            { type: 'switch', path: `automation.rules.${a}.enabled`, equals: 1 }
+          ],
+          actions: [{ type: 'setSwitch', path: 'electrical.switches.x.state' }]
+        })
+      )
+    )
+    expect(r.ok).toBe(true)
+    if (r.ok) {
+      expect(r.warnings.some((w) => w.message.includes('in a loop'))).toBe(
+        false
+      )
+    }
+  })
+
+  it('does not warn about a one-way switch', () => {
+    const r = validateRulesDoc(
+      doc(
+        baseRule({
+          actions: [
+            {
+              type: 'setSwitch',
+              path: 'automation.rules.bbbbbbbb-1111.enabled'
+            }
+          ]
+        })
+      )
+    )
+    expect(r.ok).toBe(true)
+    if (r.ok) {
+      expect(r.warnings.some((w) => w.message.includes('in a loop'))).toBe(
+        false
+      )
+    }
+  })
+})
