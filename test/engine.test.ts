@@ -194,6 +194,23 @@ describe('Engine — follow rules', () => {
     expect(seen).toEqual(['on', 'off'])
   })
 
+  it("reads another rule's flag again on a reload", async () => {
+    const flag = 'automation.rules.bbbbbbbb-1111.enabled'
+    h = harness({ [HEATER]: 0, [flag]: true })
+    const rule = waterHeaterRule({
+      enabled: false,
+      conditions: [{ type: 'switch', path: flag, equals: 1 }]
+    })
+    h.engine.start(doc(rule))
+    await flush()
+    // One save enables this rule and pauses the other; the flag is not
+    // published yet when the engine reloads.
+    h.model[flag] = false
+    h.engine.reload(doc({ ...rule, enabled: true }))
+    await flush()
+    expect(h.puts).toEqual([])
+  })
+
   it('suppresses the startup PUT when the switch already agrees', async () => {
     h = harness({ [HEATER]: 1, [SOLAR]: 6 })
     h.engine.start(doc(waterHeaterRule()))

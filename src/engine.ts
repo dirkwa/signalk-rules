@@ -436,6 +436,12 @@ export class Engine {
       }
     }
     for (const path of wanted) {
+      // A reload changes rules' on/off flags before they are published:
+      // read them again, or a rule would act on the flag just replaced.
+      if (this.subscriptions.has(path) && isRuleSwitchPath(path)) {
+        this.inputs.delete(path)
+        this.seedInput(path)
+      }
       if (!this.subscriptions.has(path)) {
         this.seedInput(path)
         this.subscriptions.set(
