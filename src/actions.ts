@@ -268,9 +268,9 @@ interface ActivePulse extends PersistedPulse {
   onMayLand: MayLand
   /** An ON-PUT still unanswered may land until then: only an OFF sent from then on is the last. */
   onDeadlineMono: number | null
-  /** When this run started it (monotonic); unknown for a record read
-   *  back from disk. */
-  startedMono?: number
+  /** When its ON was answered in this run (monotonic); unset before,
+   *  and for a record read back from disk. */
+  onSettledMono?: number
 }
 
 export interface PulseManagerDeps {
@@ -385,9 +385,9 @@ export class PulseManager {
    * Lets go of a pulse whose output someone already switched back, so a
    * new one can start: its revert would only repeat what is there.
    * `backSinceMono` is when the output was seen at its revert value; a
-   * reading from before the pulse started may only be the ON not reported
-   * yet. Only once no attempt of its ON can still land and no revert is
-   * under way; returns whether the record is gone. Its cooldown stays
+   * report from before the ON was answered may predate the ON taking
+   * effect. Only once no attempt of its ON can still land and no revert
+   * is under way; returns whether the record is gone. Its cooldown stays
    * consumed.
    */
   release(ruleId: string, target: string, backSinceMono: number): boolean {
@@ -395,8 +395,8 @@ export class PulseManager {
     const pulse = this.active.get(key)
     if (pulse === undefined) return true
     if (
-      pulse.startedMono === undefined ||
-      backSinceMono <= pulse.startedMono ||
+      pulse.onSettledMono === undefined ||
+      backSinceMono <= pulse.onSettledMono ||
       pulse.reverting ||
       pulse.onDeadlineMono !== null ||
       pulse.onMayLand()
@@ -435,7 +435,6 @@ export class PulseManager {
       target,
       revertValue,
       deadlineWall: this.deps.wallMs() + seconds * 1000,
-      startedMono: this.deps.monoMs(),
       pulseTimer: null,
       revertRetryTimer: null,
       revertGen: 0,
@@ -476,6 +475,7 @@ export class PulseManager {
           })
           return
         }
+        pulse.onSettledMono = this.deps.monoMs()
         this.deps.persist()
         this.deps.onRecord(ruleId, {
           ts: this.deps.wallMs(),

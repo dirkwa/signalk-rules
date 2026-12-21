@@ -212,8 +212,11 @@ describe('PulseManager', () => {
     h.pulses.start('r1', 'sw', 1, 0, 30)
     // The ON may still land: keep the record, or it would stay on unrecorded.
     expect(h.pulses.release('r1', 'sw', mono + 1)).toBe(false)
+    // A report that came while the ON was pending may predate it.
+    const whilePending = mono + 1
+    mono += 5
     await flush()
-    // A reading from before the start may be the ON not reported yet.
+    expect(h.pulses.release('r1', 'sw', whilePending)).toBe(false)
     expect(h.pulses.release('r1', 'sw', mono)).toBe(false)
     expect(h.pulses.release('r1', 'sw', mono + 1)).toBe(true)
     expect(h.pulses.isActive('r1', 'sw')).toBe(false)

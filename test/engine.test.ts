@@ -1889,6 +1889,45 @@ describe('Engine — button presses', () => {
     expect(h.puts).toEqual([{ path: UP, value: 1 }])
   })
 
+  it('keeps the press while its actions are still going out', async () => {
+    // G reports its new value inside the PUT, before the set value after
+    // it has installed its wait.
+    const G = 'electrical.switches.blindsLight.state'
+    h = harness(
+      { [G]: 0, [DOWN]: true, [UP]: 0 },
+      {
+        reply: (p) =>
+          p === DOWN
+            ? Promise.resolve({ state: 'COMPLETED', statusCode: 200 })
+            : undefined
+      }
+    )
+    h.engine.start(
+      doc(
+        blindUp({
+          conditions: [
+            { type: 'press', path: ACTION, equals: '1_single' },
+            { type: 'numeric', path: G, operator: 'gt', threshold: -1 }
+          ],
+          actions: [
+            { type: 'setSwitch', path: G },
+            { type: 'setValue', path: DOWN, value: false },
+            { type: 'pulse', path: UP, seconds: 30 }
+          ]
+        })
+      )
+    )
+    h.push(ACTION, '1_single')
+    await flush()
+    h.push(DOWN, false)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(h.puts).toEqual([
+      { path: G, value: 1 },
+      { path: DOWN, value: false },
+      { path: UP, value: 1 }
+    ])
+  })
+
   it('does not act again after a restart', async () => {
     h = harness({ [UP]: 0 })
     h.engine.start(doc(blindUp()))

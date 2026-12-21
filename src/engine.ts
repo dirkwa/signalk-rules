@@ -149,6 +149,10 @@ interface TrackedRule {
   /** The button press the rule acts on: set when it arrives, cleared once
    *  the actions it started are out, so the next press is an edge again. */
   press: Press | null
+  /** Actions being sent right now. An output can report its new value
+   *  inside its PUT, and the evaluation that report starts must not take
+   *  the press for over before a set value later in the list holds it. */
+  dispatching: number
 }
 
 interface Waiting {
@@ -287,7 +291,8 @@ export class Engine {
         failedTargets: new Set(),
         raisedMessages: new Map(),
         waiting: null,
-        press: null
+        press: null,
+        dispatching: 0
       }
       const prior = Object.hasOwn(carried, rule.id)
         ? carried[rule.id]
@@ -585,7 +590,7 @@ export class Engine {
     if (t.waiting?.ready === true) this.tryRelease(t)
     // Once its actions are out, the press is over and the rule falls back,
     // ready for the next one.
-    if (t.press !== null && t.waiting === null) {
+    if (t.press !== null && t.waiting === null && t.dispatching === 0) {
       t.press = null
       this.evaluateRule(t)
     }
@@ -622,15 +627,20 @@ export class Engine {
     edge: 'rising' | 'falling',
     from: number
   ): void {
-    const actions = t.rule.actions
-    for (let i = from; i < actions.length; i++) {
-      const action = actions[i]
-      if (action === undefined) continue
-      if (action.type === 'setValue') {
-        if (edge === 'rising' && this.applySetValue(t, action, i + 1)) return
-        continue
+    t.dispatching++
+    try {
+      const actions = t.rule.actions
+      for (let i = from; i < actions.length; i++) {
+        const action = actions[i]
+        if (action === undefined) continue
+        if (action.type === 'setValue') {
+          if (edge === 'rising' && this.applySetValue(t, action, i + 1)) return
+          continue
+        }
+        this.applyAction(t, action, edge)
       }
-      this.applyAction(t, action, edge)
+    } finally {
+      t.dispatching--
     }
   }
 

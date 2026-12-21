@@ -122,8 +122,8 @@ a sentence-style web UI. Two halves in one npm package:
     stale. Handlers stay registered until the plugin stops, so a
     deleted rule's PUT answers 404.
 
-15. **A press is a moment.** A `press` condition is true only while
-    its rule acts on a report that arrived (`TrackedRule.press`, set in
+15. **A press is a moment.** A `press` condition is true only while its
+    rule acts on a report that arrived (`TrackedRule.press`, set in
     `onInput`, never by a seeded value). Once the actions it started
     are out, the held ones after a set-value included, the press is
     cleared and the rule falls back; that falling edge commands
@@ -131,10 +131,12 @@ a sentence-style web UI. Two halves in one npm package:
     its time. Held actions whose conditions are not known to hold when
     released are dropped, not kept for later. A pulse record that
     outlived its output (switched back by another rule, reported after
-    the pulse started) is released so the next press starts it again
-    (`PulseManager.release`). Holds, reassert, negation and
-    notifications do not apply, and a pulse in a press rule has no
-    cooldown unless one is set.
+    its ON was answered) is released so the next press starts it again
+    (`PulseManager.release`). The press stays set while its actions are
+    being sent (`TrackedRule.dispatching`): an output may report inside
+    its PUT, before a set value further down holds the press. Holds,
+    reassert, negation and notifications do not apply, and a pulse in a
+    press rule has no cooldown unless one is set.
 
 ## REST API (`src/api.ts`)
 
