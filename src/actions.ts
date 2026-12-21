@@ -268,6 +268,9 @@ interface ActivePulse extends PersistedPulse {
   onMayLand: MayLand
   /** An ON-PUT still unanswered may land until then: only an OFF sent from then on is the last. */
   onDeadlineMono: number | null
+  /** When this run started it (monotonic); unknown for a record read
+   *  back from disk. */
+  startedMono?: number
 }
 
 export interface PulseManagerDeps {
@@ -378,6 +381,34 @@ export class PulseManager {
     return this.active.has(this.key(ruleId, target))
   }
 
+  /**
+   * Lets go of a pulse whose output someone already switched back, so a
+   * new one can start: its revert would only repeat what is there.
+   * `backSinceMono` is when the output was seen at its revert value; a
+   * reading from before the pulse started may only be the ON not reported
+   * yet. Only once no attempt of its ON can still land and no revert is
+   * under way; returns whether the record is gone. Its cooldown stays
+   * consumed.
+   */
+  release(ruleId: string, target: string, backSinceMono: number): boolean {
+    const key = this.key(ruleId, target)
+    const pulse = this.active.get(key)
+    if (pulse === undefined) return true
+    if (
+      pulse.startedMono === undefined ||
+      backSinceMono <= pulse.startedMono ||
+      pulse.reverting ||
+      pulse.onDeadlineMono !== null ||
+      pulse.onMayLand()
+    ) {
+      return false
+    }
+    if (pulse.pulseTimer !== null) clearTimeout(pulse.pulseTimer)
+    this.active.delete(key)
+    this.deps.persist()
+    return true
+  }
+
   activeForRule(
     ruleId: string
   ): { target: string; activeUntilWall: number } | undefined {
@@ -404,6 +435,7 @@ export class PulseManager {
       target,
       revertValue,
       deadlineWall: this.deps.wallMs() + seconds * 1000,
+      startedMono: this.deps.monoMs(),
       pulseTimer: null,
       revertRetryTimer: null,
       revertGen: 0,

@@ -2,6 +2,7 @@ import type {
   RuleT,
   RulesDocT,
   SetSwitchActionT,
+  PulseActionT,
   SetValueActionT
 } from './shared/schemas.js'
 import { DEFAULTS } from './shared/schemas.js'
@@ -21,9 +22,11 @@ import {
   evalCondition,
   canGoStale,
   initialCondState,
+  isPressRule,
   trustedReading,
   type EvalContext,
-  type InputReading
+  type InputReading,
+  type Press
 } from './conditions.js'
 import { RuleRuntime, type RuleEffect } from './rule-runtime.js'
 import {
@@ -38,6 +41,16 @@ import { isRuleSwitchPath } from './shared/switch-paths.js'
 import type { PersistedDecision, RulesStore } from './store.js'
 
 const POSITION_PATH = 'navigation.position'
+
+/** A pulse's cooldown keeps a flapping input from firing it again and
+ *  again. A person pressing a button is no such input, so a press rule
+ *  has none unless one is set. */
+function cooldownSecondsOf(rule: RuleT): number {
+  return (
+    rule.options.cooldownSeconds ??
+    (isPressRule(rule) ? 0 : DEFAULTS.cooldownSeconds)
+  )
+}
 const NOTIFICATIONS_PREFIX = 'notifications.'
 const POSITION_SAVE_INTERVAL_MS = 10 * 60_000
 
@@ -133,6 +146,9 @@ interface TrackedRule {
    *  on its path: the index they go on from, and until when to wait.
    *  Counted in `unconfirmedPuts`, since those actions are not out yet. */
   waiting: Waiting | null
+  /** The button press the rule acts on: set when it arrives, cleared once
+   *  the actions it started are out, so the next press is an edge again. */
+  press: Press | null
 }
 
 interface Waiting {
@@ -270,7 +286,8 @@ export class Engine {
         unconfirmedPuts: 0,
         failedTargets: new Set(),
         raisedMessages: new Map(),
-        waiting: null
+        waiting: null,
+        press: null
       }
       const prior = Object.hasOwn(carried, rule.id)
         ? carried[rule.id]
@@ -474,13 +491,21 @@ export class Engine {
         ? (node as { value: unknown }).value
         : node
     if (value !== undefined && value !== null) {
-      this.inputs.set(path, { value, receivedAt: this.clock.wallMs() })
+      this.inputs.set(path, {
+        value,
+        receivedAt: this.clock.wallMs(),
+        receivedMono: this.clock.monoMs()
+      })
       if (path === POSITION_PATH) this.sun.setPosition(value)
     }
   }
 
   private onInput(path: string, value: unknown): void {
-    this.inputs.set(path, { value, receivedAt: this.clock.wallMs() })
+    this.inputs.set(path, {
+      value,
+      receivedAt: this.clock.wallMs(),
+      receivedMono: this.clock.monoMs()
+    })
     if (path === POSITION_PATH) this.sun.setPosition(value)
     // Only a wait that was there before this value confirms with it: one
     // this very input starts (its rule reads the path) is not answered yet.
@@ -494,7 +519,17 @@ export class Engine {
     // this very value, and its falling edge must drop the held actions.
     for (const id of this.pathToRuleIds.get(path) ?? []) {
       const t = this.tracked.get(id)
-      if (t !== undefined) this.evaluateRule(t)
+      if (t === undefined) continue
+      // Only a report that arrives is a press, never a value seeded at
+      // start, so a rule does not act on a press made long before it.
+      if (
+        t.rule.conditions.some(
+          (c) => c.type === 'press' && c.path === path && c.equals === value
+        )
+      ) {
+        t.press = { path, value }
+      }
+      this.evaluateRule(t)
     }
     for (const [t, waiting] of confirmed) {
       if (t.waiting === waiting) this.markReady(t)
@@ -514,7 +549,7 @@ export class Engine {
   // -------------------------------------------------------------- evaluation
 
   private evaluateRule(t: TrackedRule): void {
-    const ctx = this.evalContext()
+    const ctx = { ...this.evalContext(), press: t.press }
     let latchMoved = false
     const truths = t.rule.conditions.map((cond, i) => {
       const state = t.runtime.condStates[i]
@@ -548,6 +583,12 @@ export class Engine {
     if (committed) this.deps.decisionChanged?.()
     // Held actions that were only waiting for known input.
     if (t.waiting?.ready === true) this.tryRelease(t)
+    // Once its actions are out, the press is over and the rule falls back,
+    // ready for the next one.
+    if (t.press !== null && t.waiting === null) {
+      t.press = null
+      this.evaluateRule(t)
+    }
   }
 
   private executeEffect(t: TrackedRule, effect: RuleEffect): void {
@@ -557,6 +598,9 @@ export class Engine {
       }
       // A new edge drops what the previous one still held back.
       this.dropWaiting(t)
+      // A press rule acts once per press: when the press is over, nothing
+      // is switched back and a running pulse keeps its time.
+      if (effect.edge === 'falling' && isPressRule(t.rule)) return
       this.runActions(t, effect.edge, 0)
       return
     }
@@ -608,6 +652,9 @@ export class Engine {
     if (waiting === null || !waiting.ready) return
     const replaced = this.tracked.get(t.rule.id) !== t
     if (!replaced && combine(t.rule.combinator, t.lastTruths) !== 'true') {
+      // A press is a moment: what it held back goes now or never, not when
+      // an input that went unknown comes back an hour later.
+      if (isPressRule(t.rule)) this.dropWaiting(t)
       return
     }
     t.waiting = null
@@ -712,6 +759,29 @@ export class Engine {
     return holds
   }
 
+  /**
+   * A press rule's pulse keeps its time when the press ends, so its record
+   * can outlive the output: another button's set value may have switched
+   * it back, and the blind it moved has stopped. The next press then
+   * starts it again instead of finding it "already active".
+   */
+  private pulseSwitchedBack(t: TrackedRule, action: PulseActionT): boolean {
+    if (!isPressRule(t.rule)) return false
+    const reading = this.inputs.get(action.path)
+    if (reading === undefined) return false
+    const revert = action.revertValue ?? DEFAULTS.pulseRevert
+    const actual = coerceSwitchValue(reading.value)
+    const back =
+      actual !== null && coerceSwitchValue(revert) !== null
+        ? actual === coerceSwitchValue(revert)
+        : reading.value === revert
+    return (
+      back &&
+      reading.receivedMono !== undefined &&
+      this.pulses.release(t.rule.id, action.path, reading.receivedMono)
+    )
+  }
+
   private applyAction(
     t: TrackedRule,
     action: RuleT['actions'][number],
@@ -727,8 +797,7 @@ export class Engine {
           this.pulses.cancelForRule(t.rule.id, 'condition cleared')
           break
         }
-        const cooldownSeconds =
-          t.rule.options.cooldownSeconds ?? DEFAULTS.cooldownSeconds
+        const cooldownSeconds = cooldownSecondsOf(t.rule)
         const remaining = this.pulses.cooldownRemainingMs(
           t.rule.id,
           cooldownSeconds
@@ -743,7 +812,10 @@ export class Engine {
           })
           break
         }
-        if (this.pulses.isActive(t.rule.id, action.path)) {
+        if (
+          this.pulses.isActive(t.rule.id, action.path) &&
+          !this.pulseSwitchedBack(t, action)
+        ) {
           t.runtime.recordAction({
             ts: this.clock.wallMs(),
             kind: 'suppressedCooldown',
@@ -1053,10 +1125,7 @@ export class Engine {
     const pulse = this.pulses.activeForRule(rule.id)
     const hasPulseAction = rule.actions.some((a) => a.type === 'pulse')
     const cooldownRemaining = hasPulseAction
-      ? this.pulses.cooldownRemainingMs(
-          rule.id,
-          rule.options.cooldownSeconds ?? DEFAULTS.cooldownSeconds
-        )
+      ? this.pulses.cooldownRemainingMs(rule.id, cooldownSecondsOf(rule))
       : undefined
 
     return {

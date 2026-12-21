@@ -62,6 +62,19 @@ export const StringCondition = Type.Object({
   ...condBase
 })
 
+/**
+ * A button press: true for the moment a report of `equals` arrives on
+ * `path`, such as a Zigbee button's `action`. Every report is a press,
+ * one that repeats the last value too; a value already there when the
+ * rule starts is none. A rule with a press acts once per press and
+ * switches nothing back when it ends.
+ */
+export const PressCondition = Type.Object({
+  type: Type.Literal('press'),
+  path: SkPath,
+  equals: Type.String({ minLength: 1 })
+})
+
 export const TimeOfDayCondition = Type.Object({
   type: Type.Literal('timeOfDay'),
   /** Local wall clock "HH:MM"; wraps midnight when from > to. */
@@ -109,6 +122,7 @@ export const Condition = Type.Union([
   NumericCondition,
   SwitchCondition,
   StringCondition,
+  PressCondition,
   TimeOfDayCondition,
   SunCondition,
   NotificationCondition
@@ -212,6 +226,7 @@ export type SkPathT = Static<typeof SkPath>
 export type NumericConditionT = Static<typeof NumericCondition>
 export type SwitchConditionT = Static<typeof SwitchCondition>
 export type StringConditionT = Static<typeof StringCondition>
+export type PressConditionT = Static<typeof PressCondition>
 export type TimeOfDayConditionT = Static<typeof TimeOfDayCondition>
 export type SunConditionT = Static<typeof SunCondition>
 export type NotificationConditionT = Static<typeof NotificationCondition>

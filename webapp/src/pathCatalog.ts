@@ -1,13 +1,14 @@
 import {
   SK_PATH_PATTERN,
   type NumericConditionT,
+  type PressConditionT,
   type SwitchConditionT
 } from '../../src/shared/schemas'
 import type { PathMeta } from './api'
 
 /** `switch`: an on/off input; `output`: something a PUT can switch. */
 export type PickerKind =
-  'switch' | 'output' | 'numeric' | 'string' | 'notification' | 'any'
+  'switch' | 'output' | 'numeric' | 'string' | 'press' | 'notification' | 'any'
 
 export type ValueKind = 'number' | 'string' | 'boolean' | 'object' | 'unknown'
 
@@ -95,7 +96,13 @@ export function matchesKind(info: KnownPath, kind: PickerKind): boolean {
   if (isNotification) return false
   switch (kind) {
     case 'switch':
-      return SWITCH_RE.test(info.path) || info.lastValueKind === 'boolean'
+      // Someone looking for a button looks here; picking one makes the
+      // condition a press (switchPathChosen).
+      return (
+        SWITCH_RE.test(info.path) ||
+        info.lastValueKind === 'boolean' ||
+        isButtonPath(info)
+      )
     case 'output':
       return SWITCH_RE.test(info.path) || info.supportsPut === true
     case 'numeric':
@@ -113,6 +120,10 @@ export function matchesKind(info: KnownPath, kind: PickerKind): boolean {
         info.lastValueKind === 'string' ||
         (info.lastValueKind === 'unknown' && textChoices(info) !== undefined)
       )
+    case 'press':
+      // Only buttons: every report is a press, and many text paths are sent
+      // again every second or two, which would press without end.
+      return isButtonPath(info)
     case 'any':
       return true
   }
@@ -139,6 +150,33 @@ export function numericPathChosen(
     equals: 1,
     negate: cond.negate,
     staleSeconds: cond.staleSeconds
+  }
+}
+
+/** A button as Zigbee2MQTT reports it, on a path named `action` that
+ *  holds text: its presses, which its device definition lists in full. */
+export function isButtonPath(info: KnownPath | undefined): boolean {
+  if (info === undefined || !info.path.endsWith('.action')) return false
+  return (
+    info.lastValueKind === 'string' ||
+    (info.lastValueKind === 'unknown' && textChoices(info) !== undefined)
+  )
+}
+
+/**
+ * The condition after a path is picked for an on/off one: a button has
+ * no on or off, so it becomes a press of its first value.
+ */
+export function switchPathChosen(
+  cond: SwitchConditionT,
+  path: string,
+  info: KnownPath | undefined
+): SwitchConditionT | PressConditionT {
+  if (!isButtonPath(info)) return { ...cond, path }
+  return {
+    type: 'press',
+    path,
+    equals: String(textChoices(info)?.[0]?.value ?? '')
   }
 }
 

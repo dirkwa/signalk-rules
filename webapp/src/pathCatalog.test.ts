@@ -5,13 +5,18 @@ import {
   hasChildren,
   matchesKind,
   numericPathChosen,
+  isButtonPath,
   snapshotPaths,
+  switchPathChosen,
   textAfterPick,
   textChoices,
   type KnownPath,
   type PickerKind
 } from './pathCatalog'
-import type { NumericConditionT } from '../../src/shared/schemas'
+import type {
+  NumericConditionT,
+  SwitchConditionT
+} from '../../src/shared/schemas'
 
 const ts = '2026-10-04T15:00:00.000Z'
 
@@ -233,7 +238,6 @@ const button: KnownPath = {
 describe('a path that lists text values', () => {
   it('is listed for a text condition before it has a value', () => {
     expect(matchesKind(button, 'string')).toBe(true)
-    expect(matchesKind(button, 'switch')).toBe(false)
     expect(matchesKind(button, 'numeric')).toBe(false)
     expect(matchesKind(button, 'output')).toBe(false)
   })
@@ -276,6 +280,52 @@ describe('a path that lists text values', () => {
     // Typed by hand: the new path's list may lack what its device reports.
     expect(textAfterPick(button, 'inverting', states)).toBe('inverting')
     expect(textAfterPick(undefined, 'anchored', states)).toBe('anchored')
+  })
+})
+
+describe('a button', () => {
+  it('is offered where switches are, and becomes a press there', () => {
+    expect(isButtonPath(button)).toBe(true)
+    expect(matchesKind(button, 'switch')).toBe(true)
+    expect(matchesKind(button, 'press')).toBe(true)
+    const cond: SwitchConditionT = {
+      type: 'switch',
+      path: 'electrical.switches.bank.0.1.state',
+      equals: 1,
+      negate: true
+    }
+    expect(switchPathChosen(cond, button.path, button)).toEqual({
+      type: 'press',
+      path: button.path,
+      equals: '1_single'
+    })
+  })
+
+  it('is only a text path named action', () => {
+    const mode: KnownPath = {
+      path: 'zigbee.main.sonoffAlert.alarmSoundType',
+      lastValueKind: 'string',
+      choices: choicesOf(['siren_classic', 'tone_chirp'])
+    }
+    expect(isButtonPath(mode)).toBe(false)
+    expect(matchesKind(mode, 'switch')).toBe(false)
+    expect(matchesKind(mode, 'press')).toBe(false)
+    expect(matchesKind(mode, 'string')).toBe(true)
+    const numbered: KnownPath = { ...button, lastValueKind: 'number' }
+    expect(isButtonPath(numbered)).toBe(false)
+    const motion: KnownPath = {
+      path: 'zigbee.main.kujo.occupancy',
+      lastValueKind: 'boolean'
+    }
+    const cond: SwitchConditionT = {
+      type: 'switch',
+      path: 'electrical.switches.bank.0.1.state',
+      equals: 1
+    }
+    expect(switchPathChosen(cond, motion.path, motion)).toEqual({
+      ...cond,
+      path: motion.path
+    })
   })
 })
 

@@ -663,4 +663,115 @@ describe('rule switch paths', () => {
       )
     }
   })
+
+  describe('button presses', () => {
+    const press = (equals = '1_single') => ({
+      type: 'press' as const,
+      path: 'zigbee.main.blinds.action',
+      equals
+    })
+    const messages = (rule: RuleT) => {
+      const r = validateRulesDoc(doc(rule))
+      return r.ok ? [] : r.errors.map((e) => `${e.path}: ${e.message}`)
+    }
+
+    it('accepts a press narrowed down by a state, and any of several presses', () => {
+      expect(
+        messages(
+          baseRule({
+            conditions: [press(), ...baseRule().conditions],
+            actions: [
+              {
+                type: 'pulse',
+                path: 'electrical.switches.blindsPortUp.state',
+                seconds: 30
+              }
+            ]
+          })
+        )
+      ).toEqual([])
+      expect(
+        messages(
+          baseRule({
+            combinator: 'any',
+            conditions: [press('1_single'), press('2_single')]
+          })
+        )
+      ).toEqual([])
+    })
+
+    it('refuses a state beside a press under any, and two presses under all', () => {
+      expect(
+        messages(
+          baseRule({
+            combinator: 'any',
+            conditions: [press(), ...baseRule().conditions]
+          })
+        )
+      ).toEqual([
+        '/rules/0/conditions/1: with "any", every condition must be a button press: a state would make the rule act without one'
+      ])
+      expect(
+        messages(
+          baseRule({ conditions: [press('1_single'), press('2_single')] })
+        )
+      ).toEqual([
+        '/rules/0/conditions/1: two presses never arrive at the same moment: use "any" for one of several buttons'
+      ])
+    })
+
+    it('refuses a notification, which a press cannot clear again', () => {
+      expect(
+        messages(
+          baseRule({
+            conditions: [press()],
+            actions: [
+              {
+                type: 'notification',
+                pathSuffix: 'blinds.pressed',
+                state: 'alert',
+                method: ['visual'],
+                message: 'Blinds button'
+              }
+            ]
+          })
+        )
+      ).toEqual([
+        '/rules/0/actions/0: a button press cannot clear a notification again: raise it from a rule on a state'
+      ])
+    })
+
+    it('refuses a negated press', () => {
+      expect(
+        messages(
+          baseRule({
+            conditions: [
+              { ...press(), negate: true } as RuleT['conditions'][number]
+            ]
+          })
+        )
+      ).toEqual([
+        '/rules/0/conditions/0/negate: a button press cannot be inverted'
+      ])
+    })
+
+    it('refuses holds and reassert, which need a duration or an end', () => {
+      expect(
+        messages(
+          baseRule({
+            conditions: [press()],
+            options: {
+              holdTrueSeconds: 5,
+              holdFalseSeconds: 5,
+              reassertMinutes: 10
+            }
+          })
+        )
+      ).toEqual([
+        '/rules/0/options/holdTrueSeconds: a button press has no duration to hold',
+        '/rules/0/options/holdFalseSeconds: a button press has no duration to hold',
+        '/rules/0/options/reassertMinutes: a button press switches nothing back, so there is nothing to reassert'
+      ])
+    })
+  })
 })
