@@ -1,8 +1,10 @@
+import { useId } from 'react'
 import {
   RAISED_STATES,
   type ConditionT,
   type NotificationConditionT,
   type NumericConditionT,
+  type StringConditionT,
   type SwitchConditionT
 } from '../../../src/shared/schemas'
 import type { ConditionState } from '../../../src/shared/state-types'
@@ -11,7 +13,12 @@ import { NumberWithUnit } from './NumberWithUnit'
 import { PathButton } from './PathPicker'
 import { useMetaStore } from '../stores/metaStore'
 import { unitFor } from '../unitConvert'
-import { isOnOffValue, numericPathChosen } from '../pathCatalog'
+import {
+  isOnOffValue,
+  numericPathChosen,
+  textAfterPick,
+  textChoices
+} from '../pathCatalog'
 
 const OPERATOR_LABELS: Record<NumericConditionT['operator'], string> = {
   gt: 'is above',
@@ -172,28 +179,7 @@ function ConditionInputs({
       )
     case 'string':
       return (
-        <>
-          <PathButton
-            kind="string"
-            path={cond.path}
-            invalid={errorFields.has('path')}
-            onChange={(path) => onChange({ ...cond, path })}
-          />
-          <span>is</span>
-          <input
-            type="text"
-            className={errorFields.has('equals') ? 'input-invalid' : ''}
-            value={cond.equals}
-            list="string-suggestions"
-            onChange={(e) => onChange({ ...cond, equals: e.target.value })}
-          />
-          <datalist id="string-suggestions">
-            <option value="anchored" />
-            <option value="moored" />
-            <option value="sailing" />
-            <option value="motoring" />
-          </datalist>
-        </>
+        <TextInputs cond={cond} onChange={onChange} errorFields={errorFields} />
       )
     case 'notification':
       return (
@@ -340,6 +326,70 @@ function SwitchInputs({
         <option value={1}>{onOff ? 'true' : 'on'}</option>
         <option value={0}>{onOff ? 'false' : 'off'}</option>
       </select>
+    </>
+  )
+}
+
+// navigation.state has no metadata listing its values.
+const VESSEL_STATES = ['anchored', 'moored', 'sailing', 'motoring']
+
+/** Any text can be typed: a path's metadata may not list every value its
+ *  device reports. The values it does list are offered to pick from. */
+function TextInputs({
+  cond,
+  onChange,
+  errorFields
+}: {
+  cond: StringConditionT
+  onChange(next: ConditionT): void
+  errorFields: Set<string>
+}) {
+  const info = useMetaStore((s) => s.paths[cond.path])
+  const listId = useId()
+  const suggestions =
+    textChoices(info) ??
+    (cond.path === 'navigation.state'
+      ? VESSEL_STATES.map((state) => ({ value: state, label: state }))
+      : [])
+  return (
+    <>
+      <PathButton
+        kind="string"
+        path={cond.path}
+        invalid={errorFields.has('path')}
+        onChange={(path) =>
+          onChange({
+            ...cond,
+            path,
+            equals:
+              path === cond.path
+                ? cond.equals
+                : textAfterPick(
+                    useMetaStore.getState().paths[path],
+                    cond.equals,
+                    suggestions
+                  )
+          })
+        }
+      />
+      <span>is</span>
+      <input
+        type="text"
+        aria-label="Value to compare with"
+        className={errorFields.has('equals') ? 'input-invalid' : ''}
+        value={cond.equals}
+        list={suggestions.length > 0 ? listId : undefined}
+        onChange={(e) => onChange({ ...cond, equals: e.target.value })}
+      />
+      {suggestions.length > 0 && (
+        <datalist id={listId}>
+          {suggestions.map((s, i) => (
+            <option key={i} value={String(s.value)}>
+              {s.label === String(s.value) ? undefined : s.label}
+            </option>
+          ))}
+        </datalist>
+      )}
     </>
   )
 }

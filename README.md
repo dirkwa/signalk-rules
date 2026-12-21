@@ -60,8 +60,11 @@ NMEA 2000 relay banks). The editor offers every path that takes a PUT
 as an output, and every on/off value (`true`/`false`, such as a
 Zigbee motion sensor) under *switch or sensor is…*, read as *is true*
 or *is false*. Picking one under *value compares…* turns that
-condition into the same. Rules can additionally raise
-`notifications.*` with a chosen state and message.
+condition into the same. *text value is…* compares a text, such as
+`navigation.state` or a Zigbee button's last press; it suggests the
+values the path's metadata lists (`meta.enum`), and any other can be
+typed. Rules can additionally raise `notifications.*` with a chosen
+state and message.
 
 A rule can set a value too: *set value* PUTs one value when the
 conditions become true, and nothing when they end. The editor offers

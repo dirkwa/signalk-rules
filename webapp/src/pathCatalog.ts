@@ -23,6 +23,8 @@ export interface KnownPath {
   lastValueKind: ValueKind
   /** Set in the path's meta by the plugin that handles PUTs on it. */
   supportsPut?: boolean
+  /** The values its metadata lists (`meta.enum`). */
+  choices?: Choice[]
 }
 
 const SWITCH_RE = /^electrical\.switches\..*\.state$/
@@ -105,7 +107,12 @@ export function matchesKind(info: KnownPath, kind: PickerKind): boolean {
         info.lastValueKind === 'boolean'
       )
     case 'string':
-      return info.lastValueKind === 'string'
+      // A path without a value yet is listed when its metadata names text
+      // values: a Zigbee button not pressed since the server started.
+      return (
+        info.lastValueKind === 'string' ||
+        (info.lastValueKind === 'unknown' && textChoices(info) !== undefined)
+      )
     case 'any':
       return true
   }
@@ -207,4 +214,33 @@ export function choicesOf(list: unknown): Choice[] | undefined {
     }
   }
   return choices.length > 0 ? choices : undefined
+}
+
+/** The text values a path's metadata lists (`meta.enum`), such as a
+ *  Zigbee button's presses, to suggest for a text condition. The list is
+ *  not complete for every path: the server fills it from the Signal K
+ *  specification, and devices report values it lacks. Numeric ids cannot
+ *  match text, so they are left out. */
+export function textChoices(
+  info: { choices?: Choice[] } | undefined
+): Choice[] | undefined {
+  const texts = info?.choices?.filter((c) => typeof c.value === 'string')
+  return texts !== undefined && texts.length > 0 ? texts : undefined
+}
+
+/** What a text condition compares with once its path is picked. A text
+ *  suggested for the path it had belongs to that path, so it gives way to
+ *  the first value the new path lists; one the new path lists, or one
+ *  typed by hand, stays, since a list may lack values a device reports. */
+export function textAfterPick(
+  info: { choices?: Choice[] } | undefined,
+  current: string,
+  suggestedBefore: readonly Choice[]
+): string {
+  const choices = textChoices(info)
+  if (choices === undefined || choices.some((c) => c.value === current)) {
+    return current
+  }
+  if (!suggestedBefore.some((c) => c.value === current)) return current
+  return String(choices[0]?.value ?? current)
 }
