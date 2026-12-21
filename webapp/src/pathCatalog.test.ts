@@ -6,6 +6,8 @@ import {
   matchesKind,
   numericPathChosen,
   snapshotPaths,
+  textAfterPick,
+  textChoices,
   type KnownPath,
   type PickerKind
 } from './pathCatalog'
@@ -217,6 +219,63 @@ describe('matchesKind', () => {
     }
     expect(matchesKind(dimmer, 'output')).toBe(true)
     expect(matchesKind(dimmer, 'switch')).toBe(false)
+  })
+})
+
+// A Zigbee button as signalk-zigbee publishes it: text values, listed in
+// meta.enum, and no value until it is first pressed.
+const button: KnownPath = {
+  path: 'zigbee.main.blindsSwitch.action',
+  lastValueKind: 'unknown',
+  choices: choicesOf(['1_single', '1_double', '2_single'])
+}
+
+describe('a path that lists text values', () => {
+  it('is listed for a text condition before it has a value', () => {
+    expect(matchesKind(button, 'string')).toBe(true)
+    expect(matchesKind(button, 'switch')).toBe(false)
+    expect(matchesKind(button, 'numeric')).toBe(false)
+    expect(matchesKind(button, 'output')).toBe(false)
+  })
+
+  it('is not listed for a text condition when its value is not text', () => {
+    const numbered: KnownPath = { ...button, lastValueKind: 'number' }
+    expect(matchesKind(numbered, 'string')).toBe(false)
+  })
+
+  it('suggests only its text values', () => {
+    expect(textChoices(button)?.map((c) => c.value)).toEqual([
+      '1_single',
+      '1_double',
+      '2_single'
+    ])
+    const mixed: KnownPath = {
+      ...button,
+      choices: choicesOf([
+        { id: 1, name: 'one' },
+        { id: 'auto', name: 'Automatic' },
+        'off'
+      ])
+    }
+    expect(textChoices(mixed)).toEqual([
+      { value: 'auto', label: 'Automatic' },
+      { value: 'off', label: 'off' }
+    ])
+    const numbered: KnownPath = {
+      ...button,
+      choices: choicesOf([{ id: 1, name: 'one' }])
+    }
+    expect(textChoices(numbered)).toBeUndefined()
+    expect(textChoices(undefined)).toBeUndefined()
+  })
+
+  it('replaces only a text suggested for the path it had', () => {
+    const states = choicesOf(['anchored', 'moored']) ?? []
+    expect(textAfterPick(button, '1_double', states)).toBe('1_double')
+    expect(textAfterPick(button, 'anchored', states)).toBe('1_single')
+    // Typed by hand: the new path's list may lack what its device reports.
+    expect(textAfterPick(button, 'inverting', states)).toBe('inverting')
+    expect(textAfterPick(undefined, 'anchored', states)).toBe('anchored')
   })
 })
 

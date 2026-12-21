@@ -210,7 +210,7 @@ export function RuleEditorPage({ ruleId, onBack }: RuleEditorPageProps) {
             className="btn"
             onClick={() => addCond('string')}
           >
-            vessel state is…
+            text value is…
           </button>
           <button
             type="button"
