@@ -1,6 +1,6 @@
 {
   "name": "signalk-rules",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Simple rules engine for switching automation: WHEN conditions on Signal K paths THEN switch/pulse/set value/notify — configured in a friendly webapp",
   "main": "plugin/index.js",
   "type": "module",
