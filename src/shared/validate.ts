@@ -121,6 +121,10 @@ export function validateRulesDoc(input: unknown): ValidationResult {
       }
     })
 
+    checkPressRule(rule, (suffix, message, isError) =>
+      issue(isError ? errors : warnings, suffix, message)
+    )
+
     const hasSetSwitch = rule.actions.some((a) => a.type === 'setSwitch')
     const hasPulse = rule.actions.some((a) => a.type === 'pulse')
     if (rule.options.reassertMinutes !== undefined && !hasSetSwitch) {
@@ -333,6 +337,83 @@ function loopThrough(
     }
   }
   return even ? 'even' : null
+}
+
+/**
+ * A press is a moment, not a state: the rule acts once per press and
+ * switches nothing back, so what needs a duration or an end does not
+ * apply to it.
+ */
+function checkPressRule(
+  rule: RuleT,
+  issue: (suffix: string, message: string, isError: boolean) => void
+): void {
+  const presses = rule.conditions.flatMap((c, i) =>
+    c.type === 'press' ? [i] : []
+  )
+  if (presses.length === 0) return
+  presses.forEach((i) => {
+    const cond = rule.conditions[i] as { negate?: unknown } | undefined
+    if (cond?.negate === true) {
+      issue(
+        `/conditions/${i}/negate`,
+        'a button press cannot be inverted',
+        true
+      )
+    }
+  })
+  rule.actions.forEach((action, ai) => {
+    if (action.type === 'notification') {
+      issue(
+        `/actions/${ai}`,
+        'a button press cannot clear a notification again: raise it from a rule on a state',
+        true
+      )
+    }
+  })
+  if (rule.combinator === 'any') {
+    rule.conditions.forEach((c, i) => {
+      if (c.type !== 'press') {
+        issue(
+          `/conditions/${i}`,
+          'with "any", every condition must be a button press: a state would make the rule act without one',
+          true
+        )
+      }
+    })
+  } else {
+    presses
+      .slice(1)
+      .forEach((i) =>
+        issue(
+          `/conditions/${i}`,
+          'two presses never arrive at the same moment: use "any" for one of several buttons',
+          true
+        )
+      )
+  }
+  const { holdTrueSeconds, holdFalseSeconds, reassertMinutes } = rule.options
+  if ((holdTrueSeconds ?? 0) > 0) {
+    issue(
+      '/options/holdTrueSeconds',
+      'a button press has no duration to hold',
+      true
+    )
+  }
+  if ((holdFalseSeconds ?? 0) > 0) {
+    issue(
+      '/options/holdFalseSeconds',
+      'a button press has no duration to hold',
+      true
+    )
+  }
+  if (reassertMinutes !== undefined) {
+    issue(
+      '/options/reassertMinutes',
+      'a button press switches nothing back, so there is nothing to reassert',
+      true
+    )
+  }
 }
 
 function checkCondition(

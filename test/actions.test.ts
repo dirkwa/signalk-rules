@@ -207,6 +207,35 @@ function pulseHarness(
 }
 
 describe('PulseManager', () => {
+  it('releases a pulse only once its ON answered and its output was seen back since', async () => {
+    const h = pulseHarness()
+    h.pulses.start('r1', 'sw', 1, 0, 30)
+    // The ON may still land: keep the record, or it would stay on unrecorded.
+    expect(h.pulses.release('r1', 'sw', mono + 1)).toBe(false)
+    // A report that came while the ON was pending may predate it.
+    const whilePending = mono + 1
+    mono += 5
+    await flush()
+    expect(h.pulses.release('r1', 'sw', whilePending)).toBe(false)
+    expect(h.pulses.release('r1', 'sw', mono)).toBe(false)
+    expect(h.pulses.release('r1', 'sw', mono + 1)).toBe(true)
+    expect(h.pulses.isActive('r1', 'sw')).toBe(false)
+    expect(h.events.at(-1)).toBe('persist')
+    // Its revert is gone with it.
+    await advance(30_000)
+    expect(h.putCalls).toEqual([{ path: 'sw', value: 1 }])
+  })
+
+  it('does not release a pulse while its revert is under way', async () => {
+    const h = pulseHarness()
+    h.pulses.start('r1', 'sw', 1, 0, 30)
+    await flush()
+    h.pulses.cancelForRule('r1', 'stopped by test')
+    expect(h.pulses.release('r1', 'sw', mono + 1)).toBe(false)
+    await flush()
+    expect(h.pulses.isActive('r1', 'sw')).toBe(false)
+  })
+
   it('persists the record BEFORE the ON-PUT, then reverts on schedule', async () => {
     const h = pulseHarness()
     h.pulses.start('r1', 'sw', 1, 0, 30)

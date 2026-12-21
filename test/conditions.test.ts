@@ -353,3 +353,33 @@ describe('rule switch paths', () => {
     expect(evalCondition(cond, initialCondState(), old)).toBe('true')
   })
 })
+
+describe('press conditions', () => {
+  const press: ConditionT = {
+    type: 'press',
+    path: 'zigbee.main.blinds.action',
+    equals: '1_single'
+  }
+  const old = { 'zigbee.main.blinds.action': reading('1_single', 0) }
+
+  it('is true only while its rule acts on a matching press', () => {
+    expect(evalCondition(press, initialCondState(), ctx(old))).toBe('false')
+    const pressed = { path: 'zigbee.main.blinds.action', value: '1_single' }
+    expect(
+      evalCondition(press, initialCondState(), ctx(old, { press: pressed }))
+    ).toBe('true')
+    const other = { ...pressed, value: '2_single' }
+    expect(
+      evalCondition(press, initialCondState(), ctx(old, { press: other }))
+    ).toBe('false')
+  })
+
+  it('never goes stale', () => {
+    expect(canGoStale(press)).toBe(false)
+  })
+
+  it('ignores a negation read from a hand-edited file', () => {
+    const negated = { ...press, negate: true } as ConditionT
+    expect(evalCondition(negated, initialCondState(), ctx(old))).toBe('false')
+  })
+})

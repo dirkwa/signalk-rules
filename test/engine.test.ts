@@ -1566,3 +1566,391 @@ describe('Engine — set value', () => {
     ])
   })
 })
+
+describe('Engine — button presses', () => {
+  const ACTION = 'zigbee.main.blindsSwitch.action'
+  const UP = 'electrical.switches.blindsUp.state'
+  const DOWN = 'electrical.switches.blindsDown.state'
+
+  function blindUp(over: Partial<RuleT> = {}): RuleT {
+    return {
+      id: 'eeeeeeee-1111-2222-3333-444444444444',
+      name: 'Blind up',
+      enabled: true,
+      dryRun: false,
+      combinator: 'all',
+      conditions: [{ type: 'press', path: ACTION, equals: '1_single' }],
+      actions: [{ type: 'pulse', path: UP, seconds: 5 }],
+      options: {},
+      ...over
+    }
+  }
+
+  it('acts on every press, the same one twice too', async () => {
+    h = harness({ [UP]: 0 })
+    h.engine.start(doc(blindUp()))
+    h.push(ACTION, '1_single')
+    await flush()
+    expect(h.puts).toEqual([{ path: UP, value: 1 }])
+    h.clock.advance(5_000)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(h.puts.at(-1)).toEqual({ path: UP, value: 0 })
+
+    // No cooldown unless one is set: a person pressing is no flapping input.
+    // (PUTs to one path are spaced 2 s apart.)
+    h.clock.advance(2_000)
+    h.push(ACTION, '1_single')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(h.puts.at(-1)).toEqual({ path: UP, value: 1 })
+    expect(h.puts).toHaveLength(3)
+  })
+
+  it('does not act on a press already in the tree when it starts', async () => {
+    h = harness({ [ACTION]: '1_single', [UP]: 0 })
+    h.engine.start(doc(blindUp()))
+    await flush()
+    h.engine.tick()
+    await flush()
+    expect(h.puts).toEqual([])
+  })
+
+  it('switches nothing back and keeps a pulse running when the press ends', async () => {
+    h = harness({ [UP]: 0, [DOWN]: 0 })
+    h.engine.start(
+      doc(
+        blindUp({
+          actions: [
+            { type: 'setSwitch', path: DOWN },
+            { type: 'pulse', path: UP, seconds: 30 }
+          ]
+        })
+      )
+    )
+    h.push(ACTION, '1_single')
+    await flush()
+    h.push(ACTION, '2_single')
+    h.clock.advance(10_000)
+    h.engine.tick()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(h.puts).toEqual([
+      { path: DOWN, value: 1 },
+      { path: UP, value: 1 }
+    ])
+    h.clock.advance(20_000)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(h.puts.at(-1)).toEqual({ path: UP, value: 0 })
+  })
+
+  it('holds the press until the actions after a set value go out', async () => {
+    // The relay answers the PUT but reports its state a little later.
+    h = harness(
+      { [UP]: 0, [DOWN]: true },
+      {
+        reply: (p) =>
+          p === DOWN
+            ? Promise.resolve({ state: 'COMPLETED', statusCode: 200 })
+            : undefined
+      }
+    )
+    h.engine.start(
+      doc(
+        blindUp({
+          actions: [
+            { type: 'setValue', path: DOWN, value: false },
+            { type: 'pulse', path: UP, seconds: 30 }
+          ]
+        })
+      )
+    )
+    h.push(ACTION, '1_single')
+    await flush()
+    expect(h.puts).toEqual([{ path: DOWN, value: false }])
+
+    h.clock.advance(1_000)
+    h.push(DOWN, false)
+    await flush()
+    expect(h.puts).toEqual([
+      { path: DOWN, value: false },
+      { path: UP, value: 1 }
+    ])
+    // The press is over now: the next one is an edge again.
+    expect(h.engine.getState().rules[0]?.decision).toBe('off')
+  })
+
+  it('acts only while the other conditions hold, and not on unknown ones', async () => {
+    h = harness({ [UP]: 0 })
+    h.engine.start(
+      doc(
+        blindUp({
+          conditions: [
+            { type: 'press', path: ACTION, equals: '1_single' },
+            { type: 'numeric', path: SOLAR, operator: 'gt', threshold: 4 }
+          ]
+        })
+      )
+    )
+    h.push(ACTION, '1_single')
+    await flush()
+    h.push(SOLAR, 1)
+    h.clock.advance(1_000)
+    h.push(ACTION, '1_single')
+    await flush()
+    expect(h.puts).toEqual([])
+
+    h.push(SOLAR, 5)
+    h.clock.advance(1_000)
+    h.push(ACTION, '1_single')
+    await flush()
+    expect(h.puts).toEqual([{ path: UP, value: 1 }])
+  })
+
+  it('acts on any of several presses', async () => {
+    h = harness({ [UP]: 0 })
+    h.engine.start(
+      doc(
+        blindUp({
+          combinator: 'any',
+          conditions: [
+            { type: 'press', path: ACTION, equals: '1_single' },
+            { type: 'press', path: ACTION, equals: '1_double' }
+          ],
+          actions: [{ type: 'setValue', path: UP, value: 1 }]
+        })
+      )
+    )
+    h.push(ACTION, '1_double')
+    await flush()
+    expect(h.puts).toEqual([{ path: UP, value: 1 }])
+    h.push(UP, 0)
+    h.clock.advance(3_000)
+    h.push(ACTION, '1_single')
+    await flush()
+    expect(h.puts).toEqual([
+      { path: UP, value: 1 },
+      { path: UP, value: 1 }
+    ])
+  })
+
+  // Blinds on a relay that reports its state a little after the PUT.
+  const slowRelay = (p: string): Promise<unknown> | undefined =>
+    p === UP || p === DOWN
+      ? Promise.resolve({ state: 'COMPLETED', statusCode: 200 })
+      : undefined
+  const up = (): RuleT =>
+    blindUp({
+      actions: [
+        { type: 'setValue', path: DOWN, value: false },
+        { type: 'pulse', path: UP, seconds: 30 }
+      ]
+    })
+  const stop = (): RuleT =>
+    blindUp({
+      id: 'ffffffff-1111-2222-3333-444444444444',
+      name: 'Blind stop',
+      conditions: [{ type: 'press', path: ACTION, equals: '1_double' }],
+      actions: [
+        { type: 'setValue', path: UP, value: false },
+        { type: 'setValue', path: DOWN, value: false }
+      ]
+    })
+
+  it('ignores a press while its pulse still runs', async () => {
+    h = harness({ [UP]: false, [DOWN]: false })
+    h.engine.start(doc(up()))
+    h.push(ACTION, '1_single')
+    await flush()
+    h.push(UP, 1)
+    h.clock.advance(3_000)
+    h.push(ACTION, '1_single')
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(h.puts).toEqual([{ path: UP, value: 1 }])
+    const kinds = h.engine.getState().rules[0]?.lastActions.map((a) => a.detail)
+    expect(kinds).toContain('pulse already active')
+  })
+
+  it('starts a pulse again once another button switched it back', async () => {
+    h = harness({ [UP]: false, [DOWN]: false }, { reply: slowRelay })
+    h.engine.start(doc(up(), stop()))
+    h.push(ACTION, '1_single')
+    await flush()
+    expect(h.puts).toEqual([{ path: UP, value: 1 }])
+    h.push(UP, 1)
+
+    // Stop, then up again, well within the 30 s of the first pulse.
+    h.clock.advance(5_000)
+    h.push(ACTION, '1_double')
+    await vi.advanceTimersByTimeAsync(2_000)
+    h.push(UP, false)
+    h.clock.advance(5_000)
+    h.push(ACTION, '1_single')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(h.puts.filter((p) => p.path === UP)).toEqual([
+      { path: UP, value: 1 },
+      { path: UP, value: false },
+      { path: UP, value: 1 }
+    ])
+  })
+
+  it('drops what a press held back once an input went unknown', async () => {
+    h = harness({ [UP]: 0, [DOWN]: true }, { reply: slowRelay })
+    h.engine.start(
+      doc(
+        blindUp({
+          conditions: [
+            { type: 'press', path: ACTION, equals: '1_single' },
+            {
+              type: 'numeric',
+              path: SOLAR,
+              operator: 'gt',
+              threshold: 4,
+              staleSeconds: 5
+            }
+          ],
+          actions: [
+            { type: 'setValue', path: DOWN, value: false },
+            { type: 'pulse', path: UP, seconds: 30 }
+          ]
+        })
+      )
+    )
+    h.push(SOLAR, 5)
+    h.push(ACTION, '1_single')
+    await flush()
+    expect(h.puts).toEqual([{ path: DOWN, value: false }])
+    // SOLAR goes stale, and the relay never shows the value.
+    h.clock.advance(10_000)
+    h.engine.tick()
+    await flush()
+    expect(h.engine.getState().rules[0]?.decision).toBe('off')
+    // Back an hour later: nothing goes out for the old press.
+    h.clock.advance(3_600_000)
+    h.push(SOLAR, 5)
+    await flush()
+    expect(h.puts).toEqual([{ path: DOWN, value: false }])
+    // A new press acts again.
+    h.push(ACTION, '1_single')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(h.puts).toHaveLength(2)
+  })
+
+  it('keeps what a press held back when another input of the rule reports', async () => {
+    h = harness({ [UP]: 0, [DOWN]: true }, { reply: slowRelay })
+    h.engine.start(
+      doc(
+        blindUp({
+          conditions: [
+            { type: 'press', path: ACTION, equals: '1_single' },
+            { type: 'numeric', path: SOLAR, operator: 'gt', threshold: 4 }
+          ],
+          actions: [
+            { type: 'setValue', path: DOWN, value: false },
+            { type: 'pulse', path: UP, seconds: 30 }
+          ]
+        })
+      )
+    )
+    h.push(SOLAR, 5)
+    h.push(ACTION, '1_single')
+    await flush()
+    h.push(SOLAR, 6)
+    h.push(DOWN, false)
+    await flush()
+    expect(h.puts).toEqual([
+      { path: DOWN, value: false },
+      { path: UP, value: 1 }
+    ])
+  })
+
+  it('does not start a pulse again before its output reported the ON', async () => {
+    // The relay answers the PUT but has not reported its new state yet.
+    h = harness({ [UP]: false, [DOWN]: false }, { reply: slowRelay })
+    h.engine.start(doc(up()))
+    h.push(ACTION, '1_single')
+    await flush()
+    h.clock.advance(3_000)
+    h.push(ACTION, '1_single')
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(h.puts).toEqual([{ path: UP, value: 1 }])
+  })
+
+  it('orders that report on monotonic time, not the wall clock', async () => {
+    h = harness({ [UP]: false, [DOWN]: false }, { reply: slowRelay })
+    h.engine.start(doc(up()))
+    h.clock.advance(1_000)
+    h.push(UP, false)
+    // NTP steps the wall clock back before the press.
+    h.clock.wall -= 10_000
+    h.clock.advance(1_000)
+    h.push(ACTION, '1_single')
+    await flush()
+    h.clock.advance(3_000)
+    h.push(ACTION, '1_single')
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(h.puts).toEqual([{ path: UP, value: 1 }])
+  })
+
+  it('keeps the press while its actions are still going out', async () => {
+    // G reports its new value inside the PUT, before the set value after
+    // it has installed its wait.
+    const G = 'electrical.switches.blindsLight.state'
+    h = harness(
+      { [G]: 0, [DOWN]: true, [UP]: 0 },
+      {
+        reply: (p) =>
+          p === DOWN
+            ? Promise.resolve({ state: 'COMPLETED', statusCode: 200 })
+            : undefined
+      }
+    )
+    h.engine.start(
+      doc(
+        blindUp({
+          conditions: [
+            { type: 'press', path: ACTION, equals: '1_single' },
+            { type: 'numeric', path: G, operator: 'gt', threshold: -1 }
+          ],
+          actions: [
+            { type: 'setSwitch', path: G },
+            { type: 'setValue', path: DOWN, value: false },
+            { type: 'pulse', path: UP, seconds: 30 }
+          ]
+        })
+      )
+    )
+    h.push(ACTION, '1_single')
+    await flush()
+    h.push(DOWN, false)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(h.puts).toEqual([
+      { path: G, value: 1 },
+      { path: DOWN, value: false },
+      { path: UP, value: 1 }
+    ])
+  })
+
+  it('describes no switching back when tested', async () => {
+    h = harness({ [UP]: 0 })
+    h.engine.start(doc(blindUp({ actions: [{ type: 'setSwitch', path: UP }] })))
+    await flush()
+    expect(
+      h.engine.testRule('eeeeeeee-1111-2222-3333-444444444444')?.wouldDo
+    ).toEqual([`leave ${UP} as it is`])
+  })
+
+  it('does not act again after a restart', async () => {
+    h = harness({ [UP]: 0 })
+    h.engine.start(doc(blindUp()))
+    h.push(ACTION, '1_single')
+    await flush()
+    h.clock.advance(5_000)
+    await vi.advanceTimersByTimeAsync(5_000)
+    h.engine.stop()
+    const { dir, clock } = h
+    h = harness({ [UP]: 0, [ACTION]: '1_single' }, { dir, clock })
+    h.engine.start(doc(blindUp()))
+    await flush()
+    h.engine.tick()
+    await flush()
+    expect(h.puts).toEqual([])
+  })
+})

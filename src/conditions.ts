@@ -1,4 +1,4 @@
-import type { ConditionT, NumericConditionT } from './shared/schemas.js'
+import type { ConditionT, NumericConditionT, RuleT } from './shared/schemas.js'
 import type { Tri } from './shared/state-types.js'
 import type { SunTracker } from './sun.js'
 import { isRaisedAtLeast } from './shared/notifications.js'
@@ -9,6 +9,8 @@ export interface InputReading {
   /** Wall-clock arrival time (millis). We deliberately do not trust
    *  delta timestamps — log replays and skewed gateways lie. */
   receivedAt: number
+  /** Monotonic arrival time, to order it against a pulse start. */
+  receivedMono?: number
 }
 
 export interface EvalContext {
@@ -17,6 +19,19 @@ export interface EvalContext {
   defaultStaleSeconds: number
   getInput(path: string): InputReading | undefined
   sun: SunTracker
+  /** The press the evaluated rule is acting on, while it acts on one. */
+  press?: Press | null
+}
+
+/** A report that arrived on a path, as a button press reads it. */
+export interface Press {
+  path: string
+  value: unknown
+}
+
+/** A rule that acts once per button press. */
+export function isPressRule(rule: Pick<RuleT, 'conditions'>): boolean {
+  return rule.conditions.some((c) => c.type === 'press')
 }
 
 /** Per-condition mutable memory (the hysteresis latch). */
@@ -67,7 +82,11 @@ export function evalCondition(
 ): Tri {
   const truth = evalRaw(cond, state, ctx)
   if (truth === 'unknown') return 'unknown'
-  if (cond.negate === true) return truth === 'true' ? 'false' : 'true'
+  // A press has no negation; one read from a hand-edited file is ignored,
+  // as it would fire on every report that is not the press.
+  if (cond.type !== 'press' && cond.negate === true) {
+    return truth === 'true' ? 'false' : 'true'
+  }
   return truth
 }
 
@@ -105,6 +124,10 @@ function evalRaw(cond: ConditionT, state: CondState, ctx: EvalContext): Tri {
       if (typeof reading.value !== 'string') return 'unknown'
       return reading.value === cond.equals ? 'true' : 'false'
     }
+    case 'press':
+      return ctx.press?.path === cond.path && ctx.press.value === cond.equals
+        ? 'true'
+        : 'false'
     case 'timeOfDay': {
       const minutes = ctx.wallDate.getHours() * 60 + ctx.wallDate.getMinutes()
       const from = parseHHMM(cond.from)
@@ -138,11 +161,13 @@ function evalRaw(cond: ConditionT, state: CondState, ctx: EvalContext): Tri {
 }
 
 /** Whether a condition's input can go stale: notifications are sent
- *  only on change, so their last value holds however old it is. */
+ *  only on change, so their last value holds however old it is, and a
+ *  press reads no stored value at all. */
 export function canGoStale(cond: ConditionT): boolean {
   return (
     'path' in cond &&
     cond.type !== 'notification' &&
+    cond.type !== 'press' &&
     !isRuleSwitchPath(cond.path)
   )
 }
@@ -153,7 +178,9 @@ export function trustedReading(
   ctx: EvalContext
 ): InputReading | null {
   if (!('path' in cond)) return null
-  if (cond.type === 'notification') return ctx.getInput(cond.path) ?? null
+  if (cond.type === 'notification' || cond.type === 'press') {
+    return ctx.getInput(cond.path) ?? null
+  }
   return freshReading(cond, ctx)
 }
 

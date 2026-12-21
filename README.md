@@ -20,6 +20,9 @@ Classic use cases, each a one-minute setup:
 - **One siren, two sounds** — on an anchor alarm, set a Zigbee siren's
   sound to `siren_emergency` and start it; on motion at night, set it
   to `tone_chirp` and start it.
+- **Blinds on a Zigbee button** — button 1 switches the down relay off
+  and pulses the up relay for 30 s, button 2 the other way round, a
+  double press switches both off.
 
 ## How it behaves
 
@@ -78,6 +81,28 @@ plays the sound just set. They go anyway when the PUT fails or the
 value has not shown after 10 s, but only while the conditions are known
 to hold; they are dropped when the conditions end first. Move an action
 up with **↑**.
+
+A rule can react to a **button press** too: *WHEN [Blinds switch
+action] [is pressed: 1_single] THEN …*. A press is a moment, not a
+state: each report of the value is a press, also the same one twice in
+a row, and a value already there when the rule starts is none. Such a
+rule acts once per press and switches nothing back afterwards. A
+*switch* switches on and a *set value* switches a relay off as well; a
+*notification* is refused, since nothing could clear it again. A
+*pulse* keeps its time; a press while it runs does nothing, but once
+another button has switched its output back and the output reported
+it, the next press starts it again. A pulse in such a rule has no
+cooldown unless one is set. Other conditions can narrow a press down
+with *all* (only at night); with *any*, every condition must be a press
+(any of these buttons). Actions held back after a *set value* go only
+while the conditions still hold; a press does not wait for an input
+that went unknown. The editor offers only buttons, paths named `action` as
+Zigbee2MQTT reports them, under *button is pressed…* and *switch or
+sensor is…*: many other text paths are sent again every second or two,
+and each report would be a press. Use a signalk-zigbee release with the
+fix for
+[signalk-zigbee#72](https://github.com/dirkwa/signalk-zigbee/issues/72):
+earlier ones replay a button's last press after each restart.
 
 A rule can also react to a notification another plugin raises: *WHEN
 [Anchor alarm] [is raised at alarm or worse] THEN [Deck lights]

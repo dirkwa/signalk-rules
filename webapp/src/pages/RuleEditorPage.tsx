@@ -8,6 +8,8 @@ import { conditionPaths } from '../../../src/shared/message'
 import { enabledPath } from '../../../src/shared/switch-paths'
 import { ActionRow } from '../components/ActionRow'
 import { Switch } from '../components/Switch'
+import { useMetaStore } from '../stores/metaStore'
+import { isButtonPath, textChoices } from '../pathCatalog'
 
 interface RuleEditorPageProps {
   ruleId: string
@@ -27,6 +29,8 @@ const NEW_CONDITIONS: Record<string, ConditionT> = {
     equals: 1
   },
   string: { type: 'string', path: 'navigation.state', equals: 'anchored' },
+  // Replaced by the first button the vessel has, when it has one.
+  press: { type: 'press', path: 'zigbee.main.button.action', equals: 'single' },
   timeOfDay: { type: 'timeOfDay', from: '08:00', to: '20:00' },
   sun: { type: 'sun', during: 'day' },
   notification: {
@@ -82,6 +86,17 @@ export function RuleEditorPage({ ruleId, onBack }: RuleEditorPageProps) {
   const ruleIssues = [...errors, ...warnings].filter((i) => i.ruleId === ruleId)
   const hasSetSwitch = rule.actions.some((a) => a.type === 'setSwitch')
   const hasPulse = rule.actions.some((a) => a.type === 'pulse')
+  // A press is a moment: no hold or reassert, and no pulse cooldown
+  // unless one is set (the engine's default for it is 0).
+  const onPress = rule.conditions.some((c) => c.type === 'press')
+  // Shown for a press rule only while set, so a value it refuses can be
+  // cleared.
+  const showHolds =
+    !onPress ||
+    (rule.options.holdTrueSeconds ?? 0) !== 0 ||
+    (rule.options.holdFalseSeconds ?? 0) !== 0
+  const showReassert =
+    hasSetSwitch && (!onPress || rule.options.reassertMinutes !== undefined)
   const valuePaths = conditionPaths(rule.conditions)
 
   return (
@@ -208,6 +223,13 @@ export function RuleEditorPage({ ruleId, onBack }: RuleEditorPageProps) {
           <button
             type="button"
             className="btn"
+            onClick={() => addCond('press')}
+          >
+            button is pressed…
+          </button>
+          <button
+            type="button"
+            className="btn"
             onClick={() => addCond('string')}
           >
             text value is…
@@ -243,6 +265,7 @@ export function RuleEditorPage({ ruleId, onBack }: RuleEditorPageProps) {
             canRemove={rule.actions.length > 1}
             errorFields={actionErrors.get(i) ?? new Set()}
             valuePaths={valuePaths}
+            onPress={onPress}
             onChange={(next) =>
               up({ actions: rule.actions.map((a, j) => (j === i ? next : a)) })
             }
@@ -270,13 +293,19 @@ export function RuleEditorPage({ ruleId, onBack }: RuleEditorPageProps) {
                 up({
                   actions: [
                     ...rule.actions,
-                    {
-                      type: 'notification',
-                      pathSuffix: 'rules.alert',
-                      state: 'alert',
-                      method: ['visual'],
-                      message: `${rule.name} triggered`
-                    }
+                    onPress
+                      ? {
+                          type: 'pulse',
+                          path: 'electrical.switches.bank.0.1.state',
+                          seconds: 30
+                        }
+                      : {
+                          type: 'notification',
+                          pathSuffix: 'rules.alert',
+                          state: 'alert',
+                          method: ['visual'],
+                          message: `${rule.name} triggered`
+                        }
                   ]
                 })
               }
@@ -289,43 +318,47 @@ export function RuleEditorPage({ ruleId, onBack }: RuleEditorPageProps) {
 
       <section className="options">
         <h3>Flap protection & timing</h3>
-        <label className="mini-field">
-          conditions must hold
-          <input
-            type="number"
-            min={0}
-            className="input-small"
-            value={rule.options.holdTrueSeconds ?? 0}
-            onChange={(e) =>
-              up({
-                options: {
-                  ...rule.options,
-                  holdTrueSeconds: numberOrUndef(e.target.value)
+        {showHolds && (
+          <>
+            <label className="mini-field">
+              conditions must hold
+              <input
+                type="number"
+                min={0}
+                className="input-small"
+                value={rule.options.holdTrueSeconds ?? 0}
+                onChange={(e) =>
+                  up({
+                    options: {
+                      ...rule.options,
+                      holdTrueSeconds: numberOrUndef(e.target.value)
+                    }
+                  })
                 }
-              })
-            }
-          />
-          s before switching ON
-        </label>
-        <label className="mini-field">
-          and
-          <input
-            type="number"
-            min={0}
-            className="input-small"
-            value={rule.options.holdFalseSeconds ?? 0}
-            onChange={(e) =>
-              up({
-                options: {
-                  ...rule.options,
-                  holdFalseSeconds: numberOrUndef(e.target.value)
+              />
+              s before switching ON
+            </label>
+            <label className="mini-field">
+              and
+              <input
+                type="number"
+                min={0}
+                className="input-small"
+                value={rule.options.holdFalseSeconds ?? 0}
+                onChange={(e) =>
+                  up({
+                    options: {
+                      ...rule.options,
+                      holdFalseSeconds: numberOrUndef(e.target.value)
+                    }
+                  })
                 }
-              })
-            }
-          />
-          s before switching OFF
-        </label>
-        {hasSetSwitch && (
+              />
+              s before switching OFF
+            </label>
+          </>
+        )}
+        {showReassert && (
           <label
             className="mini-field"
             title="Re-sends the decided state, overriding manual changes"
@@ -357,7 +390,7 @@ export function RuleEditorPage({ ruleId, onBack }: RuleEditorPageProps) {
               type="number"
               min={0}
               className="input-small"
-              value={rule.options.cooldownSeconds ?? 300}
+              value={rule.options.cooldownSeconds ?? (onPress ? 0 : 300)}
               onChange={(e) =>
                 up({
                   options: {
@@ -377,7 +410,22 @@ export function RuleEditorPage({ ruleId, onBack }: RuleEditorPageProps) {
   function addCond(type: keyof typeof NEW_CONDITIONS): void {
     const template = NEW_CONDITIONS[type]
     if (template === undefined || rule === undefined) return
-    up({ conditions: [...rule.conditions, structuredClone(template)] })
+    const cond =
+      template.type === 'press' ? firstButton() : structuredClone(template)
+    up({ conditions: [...rule.conditions, cond ?? structuredClone(template)] })
+  }
+}
+
+/** A press of the first button the vessel has, by path. */
+function firstButton(): ConditionT | undefined {
+  const info = Object.values(useMetaStore.getState().paths)
+    .filter((p) => isButtonPath(p))
+    .sort((a, b) => a.path.localeCompare(b.path))[0]
+  if (info === undefined) return undefined
+  return {
+    type: 'press',
+    path: info.path,
+    equals: String(textChoices(info)?.[0]?.value ?? 'single')
   }
 }
 

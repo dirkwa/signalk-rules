@@ -26,6 +26,8 @@ interface ActionRowProps {
   errorFields: Set<string>
   /** Paths the rule's conditions read: the values a message may quote. */
   valuePaths: readonly string[]
+  /** The rule acts once per button press and switches nothing back. */
+  onPress?: boolean
 }
 
 export function ActionRow({
@@ -36,7 +38,8 @@ export function ActionRow({
   canRemove,
   onMoveUp,
   errorFields,
-  valuePaths
+  valuePaths,
+  onPress = false
 }: ActionRowProps) {
   return (
     <div className="action-row">
@@ -47,7 +50,10 @@ export function ActionRow({
         >
           <option value="setSwitch">switch</option>
           <option value="pulse">pulse</option>
-          <option value="notification">notification</option>
+          {/* A press cannot clear a notification again. */}
+          {(!onPress || action.type === 'notification') && (
+            <option value="notification">notification</option>
+          )}
           <option value="setValue">set value</option>
         </select>
         <ActionInputs
@@ -55,6 +61,7 @@ export function ActionRow({
           showAdvanced={showAdvanced}
           onChange={onChange}
           errorFields={errorFields}
+          onPress={onPress}
         />
         {action.type === 'notification' && valuePaths.length > 0 && (
           <MessageValues
@@ -150,12 +157,14 @@ function ActionInputs({
   action,
   showAdvanced,
   onChange,
-  errorFields
+  errorFields,
+  onPress
 }: {
   action: ActionT
   showAdvanced: boolean
   onChange(next: ActionT): void
   errorFields: Set<string>
+  onPress: boolean
 }) {
   switch (action.type) {
     case 'setSwitch':
@@ -168,23 +177,27 @@ function ActionInputs({
             onChange={(path) => onChange({ ...action, path })}
           />
           <span className="hint">
-            {action.keepOn === true
-              ? 'switches on when true and stays on until switched off'
-              : 'follows the conditions (on when true, off when false)'}
+            {onPress
+              ? 'switches on with each press; use set value to switch off'
+              : action.keepOn === true
+                ? 'switches on when true and stays on until switched off'
+                : 'follows the conditions (on when true, off when false)'}
           </span>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={action.keepOn === true}
-              onChange={(e) =>
-                onChange({
-                  ...action,
-                  keepOn: e.target.checked ? true : undefined
-                })
-              }
-            />
-            stay on
-          </label>
+          {!onPress && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={action.keepOn === true}
+                onChange={(e) =>
+                  onChange({
+                    ...action,
+                    keepOn: e.target.checked ? true : undefined
+                  })
+                }
+              />
+              stay on
+            </label>
+          )}
           {showAdvanced && (
             <span className="mini-field">
               on=
@@ -233,7 +246,7 @@ function ActionInputs({
               onChange({ ...action, seconds: Number(e.target.value) })
             }
           />
-          <span>s, once per rising edge</span>
+          <span>s, {onPress ? 'once per press' : 'once per rising edge'}</span>
         </>
       )
     case 'setValue':

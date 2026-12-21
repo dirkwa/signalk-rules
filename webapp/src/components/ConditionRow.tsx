@@ -4,6 +4,7 @@ import {
   type ConditionT,
   type NotificationConditionT,
   type NumericConditionT,
+  type PressConditionT,
   type StringConditionT,
   type SwitchConditionT
 } from '../../../src/shared/schemas'
@@ -15,7 +16,9 @@ import { useMetaStore } from '../stores/metaStore'
 import { unitFor } from '../unitConvert'
 import {
   isOnOffValue,
+  isButtonPath,
   numericPathChosen,
+  switchPathChosen,
   textAfterPick,
   textChoices
 } from '../pathCatalog'
@@ -49,7 +52,9 @@ export function ConditionRow({
   return (
     <div className="cond-row">
       <div className="cond-main">
-        {cond.negate === true && <span className="negate-chip">NOT</span>}
+        {'negate' in cond && cond.negate === true && (
+          <span className="negate-chip">NOT</span>
+        )}
         <ConditionInputs
           cond={cond}
           onChange={onChange}
@@ -63,7 +68,9 @@ export function ConditionRow({
           />
         )}
       </div>
-      {showAdvanced && (
+      {/* A press is a moment: it cannot be inverted, and it reads no
+          stored value that could go stale. */}
+      {showAdvanced && cond.type !== 'press' && (
         <div className="cond-advanced">
           <label className="check">
             <input
@@ -180,6 +187,14 @@ function ConditionInputs({
     case 'string':
       return (
         <TextInputs cond={cond} onChange={onChange} errorFields={errorFields} />
+      )
+    case 'press':
+      return (
+        <PressInputs
+          cond={cond}
+          onChange={onChange}
+          errorFields={errorFields}
+        />
       )
     case 'notification':
       return (
@@ -311,7 +326,11 @@ function SwitchInputs({
         kind="switch"
         path={cond.path}
         invalid={errorFields.has('path')}
-        onChange={(path) => onChange({ ...cond, path })}
+        onChange={(path) =>
+          onChange(
+            switchPathChosen(cond, path, useMetaStore.getState().paths[path])
+          )
+        }
       />
       <span>is</span>
       <select
@@ -389,6 +408,90 @@ function TextInputs({
             </option>
           ))}
         </datalist>
+      )}
+    </>
+  )
+}
+
+/** A button's presses come from its device definition, complete, so they
+ *  are chosen from a list; any other path takes the text it reports. */
+function PressInputs({
+  cond,
+  onChange,
+  errorFields
+}: {
+  cond: PressConditionT
+  onChange(next: ConditionT): void
+  errorFields: Set<string>
+}) {
+  const info = useMetaStore((s) => s.paths[cond.path])
+  const listId = useId()
+  const choices = textChoices(info) ?? []
+  const invalid = errorFields.has('equals')
+  const offered = choices.findIndex((c) => c.value === cond.equals)
+  return (
+    <>
+      <PathButton
+        kind="press"
+        path={cond.path}
+        invalid={errorFields.has('path')}
+        onChange={(path) =>
+          onChange({
+            ...cond,
+            path,
+            equals:
+              path === cond.path
+                ? cond.equals
+                : textAfterPick(
+                    useMetaStore.getState().paths[path],
+                    cond.equals,
+                    choices
+                  )
+          })
+        }
+      />
+      <span>is pressed:</span>
+      {isButtonPath(info) && choices.length > 0 ? (
+        <select
+          aria-label="Press"
+          className={invalid || offered < 0 ? 'input-invalid' : ''}
+          value={offered < 0 ? '' : String(offered)}
+          onChange={(e) => {
+            const choice = choices[Number(e.target.value)]
+            if (choice !== undefined) {
+              onChange({ ...cond, equals: String(choice.value) })
+            }
+          }}
+        >
+          {offered < 0 && (
+            <option value="" disabled>
+              {cond.equals === '' ? 'choose…' : cond.equals}
+            </option>
+          )}
+          {choices.map((choice, i) => (
+            <option key={i} value={String(i)}>
+              {choice.label}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <>
+          <input
+            type="text"
+            aria-label="Press"
+            className={invalid ? 'input-invalid' : ''}
+            value={cond.equals}
+            list={choices.length > 0 ? listId : undefined}
+            onChange={(e) => onChange({ ...cond, equals: e.target.value })}
+          />
+          {choices.length > 0 && (
+            <datalist id={listId}>
+              {choices.map((c, i) => (
+                <option key={i} value={String(c.value)} />
+              ))}
+            </datalist>
+          )}
+        </>
       )}
     </>
   )
