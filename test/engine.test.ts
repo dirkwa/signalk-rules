@@ -1928,6 +1928,15 @@ describe('Engine — button presses', () => {
     ])
   })
 
+  it('describes no switching back when tested', async () => {
+    h = harness({ [UP]: 0 })
+    h.engine.start(doc(blindUp({ actions: [{ type: 'setSwitch', path: UP }] })))
+    await flush()
+    expect(
+      h.engine.testRule('eeeeeeee-1111-2222-3333-444444444444')?.wouldDo
+    ).toEqual([`leave ${UP} as it is`])
+  })
+
   it('does not act again after a restart', async () => {
     h = harness({ [UP]: 0 })
     h.engine.start(doc(blindUp()))

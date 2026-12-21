@@ -1204,7 +1204,7 @@ export class Engine {
         wouldDo.push(
           raw === 'unknown'
             ? `hold ${action.path} (missing data)`
-            : raw === 'false' && action.keepOn === true
+            : raw === 'false' && (action.keepOn === true || isPressRule(rule))
               ? `leave ${action.path} as it is`
               : `set ${action.path} to ${desired}`
         )
